@@ -12,7 +12,7 @@ namespace BountyLens
     public class Claim
     {
         public string Token, Staff, Player;
-        public string[] Needles, Programs, Domains;
+        public string[] Needles, Programs, Domains, Folders, Names;
     }
 
     public static class Api
@@ -82,7 +82,16 @@ namespace BountyLens
             List<string> domains = new List<string>();
             if (r.ContainsKey("domains")) foreach (object n in (IEnumerable)r["domains"]) domains.Add((string)n);
             c.Domains = domains.ToArray();
+            c.Folders = Strings(r, "folders");
+            c.Names = Strings(r, "names");
             return c;
+        }
+
+        static string[] Strings(Dictionary<string, object> r, string key)
+        {
+            List<string> values = new List<string>();
+            if (r.ContainsKey(key)) foreach (object n in (IEnumerable)r[key]) values.Add((string)n);
+            return values.ToArray();
         }
 
         public static void Report(Claim claim, Dictionary<string, object> scan)

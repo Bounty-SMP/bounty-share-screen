@@ -30,6 +30,8 @@ namespace BountyLens
         public Action<string, double> Progress = delegate { };
         public string[] ProgramPatterns = new string[0];
         public string[] Domains = new string[0]; // cheat sites; only matches are ever reported
+        public string[] Folders = new string[0]; // cheat settings folders to look for
+        public string[] Names = new string[0];   // cheat file names; only matches are reported from USB drives
 
         public Scanner(string profile, string appData, string localAppData)
         {
@@ -85,6 +87,8 @@ namespace BountyLens
             result["now"] = Millis(DateTime.UtcNow); // taken last, so it matches the moment of upload
             result["downloads"] = Programs(Path.Combine(profile, "Downloads"), 3, 1500);
             result["sources"] = Sources();
+            result["folders"] = CheatFolders(gameDirs);
+            result["usb"] = includeSystem ? Usb() : new List<string>();
             result["lookups"] = includeSystem ? Lookups() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
             result["notes"] = notes;
@@ -373,6 +377,47 @@ namespace BountyLens
         // ---- running game ----
 
         // ---- where things came from ----
+
+        List<object> CheatFolders(List<string> gameDirs)
+        {
+            List<object> result = new List<object>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (string root in GameRoots(gameDirs))
+                foreach (string parent in new string[] { root, Path.Combine(root, "config") })
+                    foreach (string name in Folders)
+                    {
+                        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || result.Count >= 100) continue;
+                        string folder = Path.Combine(parent, name);
+                        if (seen.ContainsKey(folder) || !Directory.Exists(folder)) continue;
+                        seen[folder] = true;
+                        Dictionary<string, object> d = new Dictionary<string, object>();
+                        d["name"] = name;
+                        d["path"] = Redact(folder);
+                        result.Add(d);
+                    }
+            return result;
+        }
+
+        // USB sticks plugged in now. Only files whose names match a known cheat are reported.
+        List<string> Usb()
+        {
+            List<string> result = new List<string>();
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (drive.DriveType != DriveType.Removable || !drive.IsReady) continue;
+                    foreach (string file in Programs(drive.RootDirectory.FullName, 2, 1500))
+                    {
+                        string name = file.Substring(file.LastIndexOf('\\') + 1);
+                        foreach (string pattern in Names)
+                            if (Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase)) { result.Add(file); break; }
+                    }
+                }
+                catch (Exception e) { notes.Add("USB drive check failed: " + e.GetType().Name); }
+            }
+            return result;
+        }
 
         string CheatDomain(string host)
         {

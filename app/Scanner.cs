@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 // Collects exactly what the "What we collect" page lists. No detection rules live here:
@@ -195,7 +196,10 @@ namespace BountyLens
                 {
                     using (StreamReader r = new StreamReader(e.Open()))
                     {
-                        Match m = Regex.Match(r.ReadToEnd(), "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
+                        string text = r.ReadToEnd();
+                        // Meteor addons register themselves with a "meteor" entry point.
+                        if (Regex.IsMatch(text, "\"meteor\"\\s*:\\s*\\[") && ids.Count < 20) ids.Add("meteor-addon");
+                        Match m = Regex.Match(text, "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
                         if (m.Success && ids.Count < 20) ids.Add(m.Groups[1].Value);
                     }
                 }
@@ -341,7 +345,7 @@ namespace BountyLens
                 foreach (ManagementObject o in q.Get())
                 {
                     string cmd = o["CommandLine"] as string ?? "";
-                    if (cmd.IndexOf("minecraft", StringComparison.OrdinalIgnoreCase) < 0 && cmd.IndexOf("--gameDir", StringComparison.Ordinal) < 0) continue;
+                    if (!Regex.IsMatch(cmd, "--gameDir|--accessToken|net\\.minecraft\\.client|KnotClient")) continue;
                     int pid = Convert.ToInt32(o["ProcessId"]);
 
                     Match dir = Regex.Match(cmd, "--gameDir\\s+(?:\"([^\"]+)\"|(\\S+))");
@@ -393,6 +397,7 @@ namespace BountyLens
         [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
 
         // Read-only search for the server's strings. Nothing is copied off the PC except which strings matched.
+        // All strings are searched in one pass (Aho-Corasick), with the game's memory split across the CPU cores.
         List<string> ScanMemory(int pid, string[] needles)
         {
             List<string> hits = new List<string>();
@@ -401,31 +406,81 @@ namespace BountyLens
             if (h == IntPtr.Zero) { gaps.Add("Could not open the game's memory. If it runs as administrator, run this as administrator too."); return hits; }
             try
             {
-                Encoding latin = Encoding.GetEncoding(28591);
-                const int chunk = 4 * 1024 * 1024, overlap = 256;
-                byte[] buffer = new byte[chunk];
+                List<int[]> next = new List<int[]> { new int[256] };
+                List<List<int>> ends = new List<List<int>> { new List<int>() };
+                for (int n = 0; n < needles.Length; n++)
+                    foreach (byte[] word in new byte[][] { Encoding.ASCII.GetBytes(needles[n]), Encoding.Unicode.GetBytes(needles[n]) })
+                    {
+                        int state = 0;
+                        foreach (byte c in word)
+                        {
+                            if (next[state][c] == 0) { next[state][c] = next.Count; next.Add(new int[256]); ends.Add(new List<int>()); }
+                            state = next[state][c];
+                        }
+                        ends[state].Add(n);
+                    }
+                int[] table = new int[next.Count * 256];
+                int[] fail = new int[next.Count];
+                Queue<int> queue = new Queue<int>();
+                for (int c = 0; c < 256; c++) { table[c] = next[0][c]; if (next[0][c] != 0) queue.Enqueue(next[0][c]); }
+                while (queue.Count > 0)
+                {
+                    int state = queue.Dequeue();
+                    ends[state].AddRange(ends[fail[state]]);
+                    for (int c = 0; c < 256; c++)
+                    {
+                        int child = next[state][c];
+                        if (child == 0) { table[state * 256 + c] = table[fail[state] * 256 + c]; continue; }
+                        table[state * 256 + c] = child;
+                        fail[child] = table[fail[state] * 256 + c];
+                        queue.Enqueue(child);
+                    }
+                }
+                bool[] has = new bool[next.Count];
+                for (int i = 0; i < next.Count; i++) has[i] = ends[i].Count > 0;
+
+                const int chunk = 4 * 1024 * 1024, overlap = 512;
+                List<KeyValuePair<long, int>> work = new List<KeyValuePair<long, int>>();
                 long address = 0, total = 0;
-                List<string> left = new List<string>(needles);
-                Stopwatch timer = Stopwatch.StartNew();
                 MBI info;
-                while (left.Count > 0 && VirtualQueryEx(h, new IntPtr(address), out info, new IntPtr(Marshal.SizeOf(typeof(MBI)))) != IntPtr.Zero)
+                while (VirtualQueryEx(h, new IntPtr(address), out info, new IntPtr(Marshal.SizeOf(typeof(MBI)))) != IntPtr.Zero)
                 {
                     long start = info.BaseAddress.ToInt64(), size = info.RegionSize.ToInt64();
-                    bool readable = info.State == 0x1000 && (info.Protect & 0x101) == 0; // committed, not guard or no-access
-                    for (long off = 0; readable && off < size && left.Count > 0; off += chunk - overlap)
-                    {
-                        IntPtr read;
-                        if (!ReadProcessMemory(h, new IntPtr(start + off), buffer, new IntPtr(Math.Min(chunk, size - off)), out read) && read.ToInt64() == 0) continue;
-                        string text = latin.GetString(buffer, 0, (int)read.ToInt64());
-                        total += text.Length;
-                        for (int i = left.Count - 1; i >= 0; i--)
-                            if (text.IndexOf(left[i], StringComparison.Ordinal) >= 0) { hits.Add(left[i]); left.RemoveAt(i); }
-                    }
+                    // Committed and readable, and not a program file Windows mapped (Java classes never live there).
+                    if (info.State == 0x1000 && (info.Protect & 0x101) == 0 && info.Type != 0x1000000)
+                        for (long off = 0; off < size && total < 12L * 1024 * 1024 * 1024; off += chunk - overlap)
+                        {
+                            int length = (int)Math.Min(chunk, size - off);
+                            work.Add(new KeyValuePair<long, int>(start + off, length));
+                            total += length;
+                        }
                     if (size <= 0 || start + size <= address) break;
                     address = start + size;
-                    if (timer.Elapsed.TotalSeconds > 240 || total > 12L * 1024 * 1024 * 1024) { gaps.Add("Memory check stopped early (limit reached)."); break; }
                 }
-                if (total == 0) gaps.Add("Memory check read nothing.");
+                if (total >= 12L * 1024 * 1024 * 1024) gaps.Add("Memory check stopped early (limit reached).");
+
+                bool[] seen = new bool[needles.Length];
+                long readTotal = 0;
+                Stopwatch timer = Stopwatch.StartNew();
+                ParallelOptions options = new ParallelOptions();
+                options.MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1);
+                Parallel.ForEach(work, options, delegate() { return new byte[chunk]; }, delegate(KeyValuePair<long, int> part, ParallelLoopState loop, byte[] buffer)
+                {
+                    if (timer.Elapsed.TotalSeconds > 180) { loop.Stop(); return buffer; }
+                    IntPtr read;
+                    ReadProcessMemory(h, new IntPtr(part.Key), buffer, new IntPtr(part.Value), out read);
+                    int count = (int)read.ToInt64(), state = 0;
+                    System.Threading.Interlocked.Add(ref readTotal, count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        state = table[(state << 8) | buffer[i]];
+                        if (has[state]) foreach (int n in ends[state]) seen[n] = true;
+                    }
+                    return buffer;
+                }, delegate(byte[] buffer) { });
+                if (timer.Elapsed.TotalSeconds > 180) gaps.Add("Memory check stopped early (took too long).");
+                if (readTotal == 0) gaps.Add("Memory check read nothing.");
+                for (int n = 0; n < needles.Length; n++) if (seen[n]) hits.Add(needles[n]);
             }
             finally { CloseHandle(h); }
             return hits;
@@ -546,6 +601,9 @@ namespace BountyLens
                 foreach (string folder in ModFolders(gameDirs))
                 {
                     bool touched = Directory.GetLastWriteTimeUtc(folder) > started;
+                    // Launchers and some mods write their own folders and index files here; that also moves the folder time.
+                    foreach (FileSystemInfo other in new DirectoryInfo(folder).GetFileSystemInfos())
+                        if (other.LastWriteTimeUtc > started && !other.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) touched = false;
                     foreach (string f in Directory.GetFiles(folder, "*.jar"))
                         if (File.GetLastWriteTimeUtc(f) > started) touched = true;
                     if (touched) changed.Add(Redact(folder));

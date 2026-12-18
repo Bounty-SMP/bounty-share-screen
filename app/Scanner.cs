@@ -88,6 +88,7 @@ namespace BountyLens
             result["downloads"] = Programs(Path.Combine(profile, "Downloads"), 3, 1500);
             result["sources"] = Sources();
             result["folders"] = CheatFolders(gameDirs);
+            result["leftovers"] = Leftovers(gameDirs, includeSystem);
             result["usb"] = includeSystem ? Usb() : new List<string>();
             result["lookups"] = includeSystem ? Lookups() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
@@ -398,6 +399,123 @@ namespace BountyLens
             return result;
         }
 
+        // Places where Windows and Java keep a program's name after the file is deleted.
+        // Everything is compared here on the PC; only names that match a known cheat are reported.
+        List<object> Leftovers(List<string> gameDirs, bool includeSystem)
+        {
+            List<object> result = new List<object>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (includeSystem)
+            try
+            {
+                const string explorer = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\";
+                foreach (string name in new string[] { "AppSwitched", "AppLaunch", "ShowJumpView" })
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(explorer + "FeatureUsage\\" + name))
+                        if (key != null) foreach (string value in key.GetValueNames()) Leftover("taskbar history", value, result, seen);
+                LeftoverKey(Registry.CurrentUser, explorer + "RecentDocs", "recent documents", result, seen, 0);
+                LeftoverKey(Registry.CurrentUser, explorer + "ComDlg32\\OpenSavePidlMRU", "file picker history", result, seen, 0);
+                using (RegistryKey tracing = Registry.LocalMachine.OpenSubKey("SOFTWARE\\Microsoft\\Tracing"))
+                    if (tracing != null)
+                        foreach (string name in tracing.GetSubKeyNames())
+                        {
+                            Match m = Regex.Match(name, "^(.+)_RAS(API32|MANCS)$");
+                            if (m.Success) Leftover("network history", m.Groups[1].Value + ".exe", result, seen);
+                        }
+                string reports = Path.Combine(localAppData, "Microsoft\\Windows\\WER\\ReportArchive");
+                foreach (string d in SafeDirs(reports))
+                {
+                    Match m = Regex.Match(Path.GetFileName(d), "^(?:AppCrash|AppHang)_([^_]+\\.(?:exe|jar))_", RegexOptions.IgnoreCase);
+                    if (m.Success) Leftover("Windows crash report", m.Groups[1].Value, result, seen);
+                }
+            }
+            catch (Exception e) { notes.Add("Program history check failed: " + e.GetType().Name); }
+            leftoverBytes = 30000000;
+            string recent = Path.Combine(appData, "Microsoft\\Windows\\Recent");
+            foreach (string list in new string[] { "AutomaticDestinations", "CustomDestinations" })
+                LeftoverFiles(Path.Combine(recent, list), "*", "jump list", result, seen);
+            foreach (string root in GameRoots(gameDirs))
+                LeftoverFiles(root, "hs_err_pid*.log", "game crash report", result, seen);
+            return result;
+        }
+
+        long leftoverBytes;
+
+        void LeftoverKey(RegistryKey hive, string path, string where, List<object> result, Dictionary<string, bool> seen, int depth)
+        {
+            using (RegistryKey key = hive.OpenSubKey(path))
+            {
+                if (key == null || depth > 2) return;
+                foreach (string name in key.GetValueNames())
+                {
+                    byte[] data = key.GetValue(name) as byte[];
+                    if (data != null && data.Length < 200000) LeftoverBytes(where, data, result, seen);
+                }
+                foreach (string sub in key.GetSubKeyNames()) LeftoverKey(hive, path + "\\" + sub, where, result, seen, depth + 1);
+            }
+        }
+
+        void LeftoverFiles(string folder, string pattern, string where, List<object> result, Dictionary<string, bool> seen)
+        {
+            try
+            {
+                if (!Directory.Exists(folder)) return;
+                int left = 200;
+                FileInfo[] newest = new DirectoryInfo(folder).GetFiles(pattern);
+                Array.Sort(newest, delegate(FileInfo a, FileInfo b) { return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc); });
+                foreach (FileInfo entry in newest)
+                {
+                    if (left-- <= 0) return;
+                    string file = entry.FullName;
+                    try
+                    {
+                        long length = new FileInfo(file).Length;
+                        if (length >= 4000000 || length > leftoverBytes) continue;
+                        leftoverBytes -= length;
+                        LeftoverBytes(where, File.ReadAllBytes(file), result, seen);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            catch (Exception e) { notes.Add("Could not read " + where + ": " + e.GetType().Name); }
+        }
+
+        // Windows stores names as one or two bytes a letter; read it both ways.
+        // Jumping from one file ending to the next is far quicker than a pattern over all the bytes.
+        void LeftoverBytes(string where, byte[] data, List<object> result, Dictionary<string, bool> seen)
+        {
+            string[] views = { Encoding.UTF8.GetString(data), Encoding.Unicode.GetString(data), data.Length > 1 ? Encoding.Unicode.GetString(data, 1, data.Length - 1) : "" };
+            foreach (string view in views)
+                for (int dot = view.IndexOf('.'); dot >= 0 && dot + 4 <= view.Length; dot = view.IndexOf('.', dot + 1))
+                {
+                    char first = char.ToLowerInvariant(view[dot + 1]);
+                    if (first != 'e' && first != 'j' && first != 'd') continue;
+                    string ext = view.Substring(dot + 1, 3).ToLowerInvariant();
+                    if (ext != "exe" && ext != "jar" && ext != "dll") continue;
+                    if (dot + 4 < view.Length && char.IsLetterOrDigit(view[dot + 4])) continue;
+                    int start = dot;
+                    while (start > 0 && dot - start < 120 && view[start - 1] >= ' ' && "\"<>|*?\\/:".IndexOf(view[start - 1]) < 0) start--;
+                    if (start < dot) Leftover(where, view.Substring(start, dot + 4 - start), result, seen);
+                }
+        }
+
+        void Leftover(string where, string path, List<object> result, Dictionary<string, bool> seen)
+        {
+            if (result.Count >= 100) return;
+            string name = path.Substring(path.LastIndexOf('\\') + 1).Trim();
+            if (seen.ContainsKey(name)) return;
+            foreach (string pattern in Names)
+                if (Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase))
+                {
+                    seen[name] = true;
+                    Dictionary<string, object> d = new Dictionary<string, object>();
+                    d["where"] = where;
+                    d["name"] = Redact(name);
+                    result.Add(d);
+                    return;
+                }
+        }
+
         // USB sticks plugged in now. Only files whose names match a known cheat are reported.
         List<string> Usb()
         {
@@ -549,6 +667,7 @@ namespace BountyLens
                     d["pid"] = pid;
                     d["agents"] = agents;
                     d["modules"] = modules;
+                    d["gone"] = Gone(pid);
                     d["memoryHits"] = ScanMemory(pid, needles);
                     d["unsigned"] = Unsigned(modules, pid);
                     d["injected"] = Injection(pid);
@@ -721,6 +840,20 @@ namespace BountyLens
         }
 
         // Code that was loaded without Windows' loader: a program image, or a thread, inside plain private memory.
+        // A library the game still has loaded although its file is no longer there.
+        List<string> Gone(int pid)
+        {
+            List<string> gone = new List<string>();
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                    foreach (ProcessModule m in p.Modules)
+                        if (gone.Count < 20 && m.FileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !File.Exists(m.FileName)) gone.Add(Redact(m.FileName));
+            }
+            catch (Exception e) { gaps.Add("Could not check the game's libraries on disk: " + e.GetType().Name); }
+            return gone;
+        }
+
         List<string> Injection(int pid)
         {
             List<string> found = new List<string>();

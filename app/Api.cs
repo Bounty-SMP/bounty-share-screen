@@ -12,7 +12,7 @@ namespace BountyLens
     public class Claim
     {
         public string Token, Staff, Player;
-        public string[] Needles, Programs;
+        public string[] Needles, Programs, Domains;
     }
 
     public static class Api
@@ -24,7 +24,7 @@ namespace BountyLens
             if (uri.Scheme != "https" && !uri.IsLoopback) throw new Exception("This build points to an insecure server.");
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             JavaScriptSerializer json = new JavaScriptSerializer();
-            json.MaxJsonLength = 8 * 1024 * 1024;
+            json.MaxJsonLength = 32 * 1024 * 1024; // the server still limits what it accepts
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
             req.Method = "POST";
             req.ContentType = "application/json";
@@ -79,6 +79,9 @@ namespace BountyLens
             List<string> programs = new List<string>();
             foreach (object n in (IEnumerable)r["programs"]) programs.Add((string)n);
             c.Programs = programs.ToArray();
+            List<string> domains = new List<string>();
+            if (r.ContainsKey("domains")) foreach (object n in (IEnumerable)r["domains"]) domains.Add((string)n);
+            c.Domains = domains.ToArray();
             return c;
         }
 

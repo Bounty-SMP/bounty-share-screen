@@ -24,9 +24,12 @@ namespace BountyLens
         readonly List<object> deletedAt = new List<object>();
         long binChanged;
 
+        [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+
         static long Millis(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
         public Action<string, double> Progress = delegate { };
         public string[] ProgramPatterns = new string[0];
+        public string[] Domains = new string[0]; // cheat sites; only matches are ever reported
 
         public Scanner(string profile, string appData, string localAppData)
         {
@@ -67,7 +70,7 @@ namespace BountyLens
             result["processes"] = processes;
             // Times only, so the server can tell what changed after staff asked.
             result["now"] = Millis(DateTime.UtcNow);
-            result["booted"] = includeSystem ? Millis(DateTime.UtcNow.AddSeconds(-(double)Stopwatch.GetTimestamp() / Stopwatch.Frequency)) : 0L;
+            result["booted"] = includeSystem ? Millis(DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64())) : 0L; // counts sleep too
             result["os"] = Environment.OSVersion.Version.ToString();
             result["modsModified"] = ModsModified(gameDirs);
             result["mods"] = mods;
@@ -79,7 +82,10 @@ namespace BountyLens
             result["deleted"] = includeSystem ? Deleted() : new List<string>();
             result["deletedAt"] = deletedAt;
             result["binChanged"] = binChanged;
+            result["now"] = Millis(DateTime.UtcNow); // taken last, so it matches the moment of upload
             result["downloads"] = Programs(Path.Combine(profile, "Downloads"), 3, 1500);
+            result["sources"] = Sources();
+            result["lookups"] = includeSystem ? Lookups() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
             result["notes"] = notes;
             result["gaps"] = gaps;
@@ -283,7 +289,7 @@ namespace BountyLens
                     bool indexWrite = false;
                     DateTime folderTime = Directory.GetLastWriteTimeUtc(folder);
                     foreach (FileSystemInfo other in new DirectoryInfo(folder).GetFileSystemInfos())
-                        if (!other.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && Math.Abs((other.LastWriteTimeUtc - folderTime).TotalSeconds) < 2) indexWrite = true;
+                        if (other.Name.StartsWith(".") && Math.Abs((other.LastWriteTimeUtc - folderTime).TotalSeconds) < 2) indexWrite = true; // launcher index folders
                     if (!indexWrite) newest = Math.Max(newest, Millis(folderTime)); // a removed jar only moves the folder time
                 }
                 catch (Exception e) { notes.Add("Could not read mod folder times: " + e.GetType().Name); }
@@ -365,6 +371,99 @@ namespace BountyLens
         }
 
         // ---- running game ----
+
+        // ---- where things came from ----
+
+        string CheatDomain(string host)
+        {
+            host = (host ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+            foreach (string d in Domains)
+                if (host == d || host.EndsWith("." + d, StringComparison.Ordinal)) return d;
+            return null;
+        }
+
+        // Windows keeps a note on each downloaded file saying which address it came from.
+        // It is read only to compare with the cheat site list; other addresses never leave the PC.
+        List<object> Sources()
+        {
+            List<object> result = new List<object>();
+            if (Domains == null || Domains.Length == 0) return result;
+            int looked = 0;
+            foreach (string root in new string[] { "Downloads", "Desktop" })
+            {
+                Stack<KeyValuePair<string, int>> folders = new Stack<KeyValuePair<string, int>>();
+                folders.Push(new KeyValuePair<string, int>(Path.Combine(profile, root), 0));
+                while (folders.Count > 0 && looked < 4000 && result.Count < 50)
+                {
+                    KeyValuePair<string, int> folder = folders.Pop();
+                    try
+                    {
+                        if (!Directory.Exists(folder.Key)) continue;
+                        foreach (string file in Directory.GetFiles(folder.Key))
+                        {
+                            if (!Regex.IsMatch(file, "\\.(exe|jar|dll|zip|rar|7z|msi|bin)$", RegexOptions.IgnoreCase) || ++looked > 4000) continue;
+                            foreach (string host in OriginHosts(file))
+                            {
+                                string domain = CheatDomain(host);
+                                if (domain == null) continue;
+                                Dictionary<string, object> found = new Dictionary<string, object>();
+                                found["path"] = Redact(file);
+                                found["domain"] = domain;
+                                result.Add(found);
+                                break;
+                            }
+                        }
+                        if (folder.Value < 3)
+                            foreach (string next in Directory.GetDirectories(folder.Key))
+                                if ((File.GetAttributes(next) & FileAttributes.ReparsePoint) == 0) folders.Push(new KeyValuePair<string, int>(next, folder.Value + 1));
+                    }
+                    catch (Exception e) { notes.Add("Could not check where some downloads came from: " + e.GetType().Name); }
+                }
+            }
+            return result;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        static List<string> OriginHosts(string file)
+        {
+            List<string> hosts = new List<string>();
+            // The note is a hidden stream on the file, which .NET's own file functions refuse to open.
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle h = CreateFileW(file + ":Zone.Identifier", 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (h.IsInvalid) return hosts;
+                using (FileStream stream = new FileStream(h, FileAccess.Read))
+                {
+                    byte[] buffer = new byte[8192];
+                    int count = stream.Read(buffer, 0, buffer.Length);
+                    foreach (Match m in Regex.Matches(Encoding.UTF8.GetString(buffer, 0, count), "(?im)^HostUrl=(\\S+)"))
+                    {
+                        Uri url;
+                        if (Uri.TryCreate(m.Groups[1].Value, UriKind.Absolute, out url)) hosts.Add(url.Host);
+                    }
+                }
+            }
+            return hosts;
+        }
+
+        // Windows' short memory of looked-up addresses. Again, only cheat sites are reported.
+        List<string> Lookups()
+        {
+            List<string> result = new List<string>();
+            if (Domains == null || Domains.Length == 0) return result;
+            try
+            {
+                using (ManagementObjectSearcher search = new ManagementObjectSearcher(@"root\StandardCimv2", "SELECT Entry FROM MSFT_DNSClientCache"))
+                    foreach (ManagementObject entry in search.Get())
+                    {
+                        string domain = CheatDomain(entry["Entry"] as string);
+                        if (domain != null && !result.Contains(domain)) result.Add(domain);
+                    }
+            }
+            catch (Exception e) { gaps.Add("Could not check recently looked-up sites: " + e.GetType().Name); }
+            return result;
+        }
 
         List<object> Processes(string[] needles, List<string> gameDirs)
         {
@@ -638,7 +737,7 @@ namespace BountyLens
                     bool touched = Directory.GetLastWriteTimeUtc(folder) > started;
                     // Launchers and some mods write their own folders and index files here; that also moves the folder time.
                     foreach (FileSystemInfo other in new DirectoryInfo(folder).GetFileSystemInfos())
-                        if (other.LastWriteTimeUtc > started && !other.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) touched = false;
+                        if (other.LastWriteTimeUtc > started && other.Name.StartsWith(".")) touched = false;
                     foreach (string f in Directory.GetFiles(folder, "*.jar"))
                         if (File.GetLastWriteTimeUtc(f) > started) touched = true;
                     if (touched) changed.Add(Redact(folder));
@@ -664,6 +763,34 @@ namespace BountyLens
 
         // ---- traces ----
 
+        // A whole deleted folder keeps its files inside the bin; look a few levels down for program files.
+        void DeletedInside(string stored, string original, byte[] record, List<string> result)
+        {
+            Stack<KeyValuePair<string, int>> folders = new Stack<KeyValuePair<string, int>>();
+            folders.Push(new KeyValuePair<string, int>(stored, 0));
+            while (folders.Count > 0 && result.Count < 3000)
+            {
+                KeyValuePair<string, int> folder = folders.Pop();
+                try
+                {
+                    foreach (string file in Directory.GetFiles(folder.Key))
+                    {
+                        if (!Regex.IsMatch(file, "\\.(exe|jar)$", RegexOptions.IgnoreCase) || result.Count >= 3000) continue;
+                        string name = Redact(original + file.Substring(stored.Length));
+                        result.Add(name);
+                        Dictionary<string, object> d = new Dictionary<string, object>();
+                        d["path"] = name;
+                        d["time"] = Millis(DateTime.FromFileTimeUtc(BitConverter.ToInt64(record, 16)));
+                        deletedAt.Add(d);
+                    }
+                    if (folder.Value < 4)
+                        foreach (string next in Directory.GetDirectories(folder.Key))
+                            if ((File.GetAttributes(next) & FileAttributes.ReparsePoint) == 0) folders.Push(new KeyValuePair<string, int>(next, folder.Value + 1));
+                }
+                catch (Exception e) { notes.Add("Could not look inside a deleted folder: " + e.GetType().Name); }
+            }
+        }
+
         List<string> Executed()
         {
             Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -678,6 +805,10 @@ namespace BountyLens
                 using (RegistryKey store = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store"))
                     if (store != null)
                         foreach (string n in store.GetValueNames()) Keep(seen, n);
+                using (RegistryKey mui = Registry.CurrentUser.OpenSubKey("Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache"))
+                    if (mui != null)
+                        foreach (string n in mui.GetValueNames())
+                            if (n.EndsWith(".FriendlyAppName", StringComparison.OrdinalIgnoreCase)) Keep(seen, n.Substring(0, n.Length - ".FriendlyAppName".Length));
             }
             catch (Exception e) { notes.Add("Program history check failed: " + e.GetType().Name); }
             try
@@ -720,7 +851,7 @@ namespace BountyLens
                 try
                 {
                     if (!Directory.Exists(bin)) continue;
-                    binChanged = Math.Max(binChanged, Millis(Directory.GetLastWriteTimeUtc(bin)));
+                    if (Directory.GetFiles(bin, "$I*").Length == 0) binChanged = Math.Max(binChanged, Millis(Directory.GetLastWriteTimeUtc(bin)));
                     foreach (string info in Directory.GetFiles(bin, "$I*"))
                     {
                         byte[] b = File.ReadAllBytes(info);
@@ -728,8 +859,11 @@ namespace BountyLens
                         // $I format: version 2 has a length field at 24, version 1 starts the path there.
                         int offset = BitConverter.ToInt64(b, 0) == 2 ? 28 : 24;
                         string original = Encoding.Unicode.GetString(b, offset, b.Length - offset).TrimEnd('\0');
+                        string stored = Path.Combine(bin, "$R" + Path.GetFileName(info).Substring(2));
+                        if (Directory.Exists(stored)) DeletedInside(stored, original, b, result);
+                        if (Path.GetFileName(original).IndexOf("ShareScreen", StringComparison.OrdinalIgnoreCase) >= 0) continue; // old copies of this app
                         if (original.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || original.EndsWith(".jar", StringComparison.OrdinalIgnoreCase))
-                            {
+                        {
                             result.Add(Redact(original));
                             Dictionary<string, object> d = new Dictionary<string, object>();
                             d["path"] = Redact(original);

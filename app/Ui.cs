@@ -179,6 +179,7 @@ namespace BountyLens
                 {
                     Scanner scanner = Scanner.ForThisPc();
                     scanner.ProgramPatterns = claim.Programs;
+                    scanner.Domains = claim.Domains;
                     scanner.Progress = delegate(string step, double value) { job.ReportProgress((int)(value * 100), step); };
                     Dictionary<string, object> result = scanner.Run(claim.Needles, true);
                     result["consent"] = true; // only reachable through "Agree and scan"

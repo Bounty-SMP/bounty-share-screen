@@ -72,7 +72,7 @@ namespace BountyLens
         <TextBlock Style='{StaticResource H}' Text='Before the scan'/>
         <TextBlock x:Name='Who' Style='{StaticResource Muted}' Margin='0,8,0,20'/>
         <TextBlock Text='It checks' FontWeight='SemiBold'/>
-        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game, and names of .exe and .jar files that were run, downloaded or deleted.'/>
+        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, and names of .exe and .jar files that were run, opened, downloaded or deleted.'/>
         <TextBlock Text='It never touches' FontWeight='SemiBold'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Passwords, browser history, personal files, messages or your screen.'/>
         <TextBlock><Hyperlink x:Name='Privacy' Foreground='#8AB4FF'>Read everything we collect</Hyperlink></TextBlock>
@@ -176,6 +176,7 @@ namespace BountyLens
                 job.DoWork += delegate
                 {
                     Scanner scanner = Scanner.ForThisPc();
+                    scanner.ProgramPatterns = claim.Programs;
                     scanner.Progress = delegate(string step, double value) { job.ReportProgress((int)(value * 100), step); };
                     Api.Report(claim, scanner.Run(claim.Needles, true));
                 };

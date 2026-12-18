@@ -21,6 +21,7 @@ namespace BountyLens
         readonly List<string> notes = new List<string>();
         readonly List<string> gaps = new List<string>(); // checks that could not run
         public Action<string, double> Progress = delegate { };
+        public string[] ProgramPatterns = new string[0];
 
         public Scanner(string profile, string appData, string localAppData)
         {
@@ -62,6 +63,8 @@ namespace BountyLens
             result["mods"] = mods;
             result["loggedMods"] = LoggedMods(gameDirs);
             result["versions"] = Versions(gameDirs);
+            result["recent"] = Recent();
+            result["programs"] = includeSystem ? RunningMatches() : new List<string>();
             result["executed"] = executed;
             result["deleted"] = includeSystem ? Deleted() : new List<string>();
             result["downloads"] = Programs(Path.Combine(profile, "Downloads"), 3, 1500);
@@ -117,8 +120,15 @@ namespace BountyLens
                 foreach (string file in Programs(folder, 2, 4000, false))
                 {
                     if (found.Count >= 2000) { gaps.Add("Too many mod files; some were not checked."); return found; }
-                    if (!file.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && !file.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase)) continue;
-                    try { found.Add(ReadJar(file)); }
+                    bool jar = file.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
+                    try
+                    {
+                        if (!jar && !LooksLikeJar(file)) continue;
+                        Dictionary<string, object> d = ReadJar(file);
+                        d["disguised"] = !jar;
+                        d["hidden"] = (File.GetAttributes(file) & FileAttributes.Hidden) != 0;
+                        found.Add(d);
+                    }
                     catch (Exception e) { gaps.Add("Could not read " + Redact(file) + ": " + e.GetType().Name); }
                 }
             }
@@ -132,6 +142,7 @@ namespace BountyLens
             using (SHA1 h = SHA1.Create())
                 sha1 = BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
 
+            int[] names = new int[2]; // classes, classes with scrambled one or two letter names
             List<string> ids = new List<string>();
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
             try
@@ -140,6 +151,13 @@ namespace BountyLens
                 using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
                 {
                     ReadEntries(zip, ids, packages, 0);
+                    foreach (ZipArchiveEntry e in zip.Entries)
+                        if (e.FullName.EndsWith(".class"))
+                        {
+                            names[0]++;
+                            string n = e.Name.Substring(0, e.Name.Length - 6);
+                            if (n.Length <= 2 || Regex.IsMatch(n, "^[Il1]{4,}$")) names[1]++;
+                        }
                 }
             }
             catch (InvalidDataException) { notes.Add("Not a readable jar: " + Redact(file)); }
@@ -149,6 +167,8 @@ namespace BountyLens
             d["sha1"] = sha1;
             d["ids"] = ids;
             d["packages"] = new List<string>(packages.Keys);
+            d["classes"] = names[0];
+            d["scrambled"] = names[0] == 0 ? 0 : (double)names[1] / names[0];
             return d;
         }
 
@@ -237,6 +257,79 @@ namespace BountyLens
             return new List<string>(names.Keys);
         }
 
+        static bool LooksLikeJar(string file)
+        {
+            using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (s.Length < 100 || s.ReadByte() != 'P' || s.ReadByte() != 'K') return false;
+                s.Position = 0;
+                try
+                {
+                    using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+                        foreach (ZipArchiveEntry e in zip.Entries)
+                            if (e.FullName.EndsWith(".class")) return true;
+                }
+                catch (InvalidDataException) { }
+                return false;
+            }
+        }
+
+        // Jars handed to the game on its command line never appear in the mods folder.
+        // Only the file paths are taken from it: the rest holds the session token.
+        List<object> LaunchJars(string cmd)
+        {
+            List<string> paths = new List<string>();
+            foreach (Match m in Regex.Matches(cmd, "(?:^|\\s)(?:-cp|-classpath|--class-path)\\s+(?:\"([^\"]+)\"|(\\S+))"))
+                paths.AddRange((m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Split(';'));
+            foreach (Match m in Regex.Matches(cmd, "\"-Dfabric\\.addMods=([^\"]+)\"|-Dfabric\\.addMods=(\\S+)|--fabric\\.addMods\\s+(?:\"([^\"]+)\"|(\\S+))"))
+                for (int g = 1; g <= 4; g++)
+                    if (m.Groups[g].Success) paths.AddRange(m.Groups[g].Value.Split(';'));
+            List<object> result = new List<object>();
+            foreach (string p in paths)
+            {
+                if (result.Count >= 400) { gaps.Add("Too many launch files; some were not checked."); break; }
+                try
+                {
+                    if (p.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && Path.IsPathRooted(p) && File.Exists(p)) result.Add(ReadJar(p));
+                    else if (p.StartsWith("@")) gaps.Add("The game was started with a mod list file that was not checked.");
+                }
+                catch (Exception e) { gaps.Add("Could not read a launch file: " + e.GetType().Name); }
+            }
+            return result;
+        }
+
+        // Matched here on the PC, so names of other running programs are never sent.
+        List<string> RunningMatches()
+        {
+            Dictionary<string, bool> found = new Dictionary<string, bool>();
+            foreach (Process p in Process.GetProcesses())
+            {
+                using (p)
+                    foreach (string pattern in ProgramPatterns)
+                        if (Regex.IsMatch(p.ProcessName, pattern, RegexOptions.IgnoreCase)) { found[p.ProcessName] = true; break; }
+            }
+            return new List<string>(found.Keys);
+        }
+
+        // Windows keeps a shortcut for recently opened files, even after the file is gone.
+        List<string> Recent()
+        {
+            List<string> result = new List<string>();
+            try
+            {
+                string folder = Path.Combine(appData, "Microsoft\\Windows\\Recent");
+                if (!Directory.Exists(folder)) return result;
+                foreach (string f in Directory.GetFiles(folder, "*.lnk"))
+                {
+                    string n = Path.GetFileNameWithoutExtension(f);
+                    if (result.Count < 1000 && (n.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
+                        result.Add(Redact(n));
+                }
+            }
+            catch (Exception e) { notes.Add("Could not read recent files: " + e.GetType().Name); }
+            return result;
+        }
+
         // ---- running game ----
 
         List<object> Processes(string[] needles, List<string> gameDirs)
@@ -278,6 +371,7 @@ namespace BountyLens
                     d["unsigned"] = Unsigned(modules, pid);
                     d["injected"] = Injection(pid);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
+                    d["extraMods"] = LaunchJars(cmd);
                     result.Add(d);
                 }
             }

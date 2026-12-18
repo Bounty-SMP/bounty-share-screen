@@ -11,7 +11,7 @@ namespace BountyLens
     public class Claim
     {
         public string Token, Staff, Player;
-        public string[] Needles;
+        public string[] Needles, Programs;
     }
 
     public static class Api
@@ -66,6 +66,9 @@ namespace BountyLens
             List<string> needles = new List<string>();
             foreach (object n in (IEnumerable)r["needles"]) needles.Add((string)n);
             c.Needles = needles.ToArray();
+            List<string> programs = new List<string>();
+            foreach (object n in (IEnumerable)r["programs"]) programs.Add((string)n);
+            c.Programs = programs.ToArray();
             return c;
         }
 

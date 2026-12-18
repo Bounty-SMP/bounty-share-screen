@@ -439,7 +439,7 @@ namespace BountyLens
                 bool[] has = new bool[next.Count];
                 for (int i = 0; i < next.Count; i++) has[i] = ends[i].Count > 0;
 
-                const int chunk = 4 * 1024 * 1024, overlap = 512;
+                const int chunk = 1024 * 1024, overlap = 512;
                 List<KeyValuePair<long, int>> work = new List<KeyValuePair<long, int>>();
                 long address = 0, total = 0;
                 MBI info;
@@ -463,7 +463,8 @@ namespace BountyLens
                 long readTotal = 0;
                 Stopwatch timer = Stopwatch.StartNew();
                 ParallelOptions options = new ParallelOptions();
-                options.MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1);
+                // A few threads at most, so the game the player has open keeps running smoothly.
+                options.MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
                 Parallel.ForEach(work, options, delegate() { return new byte[chunk]; }, delegate(KeyValuePair<long, int> part, ParallelLoopState loop, byte[] buffer)
                 {
                     if (timer.Elapsed.TotalSeconds > 180) { loop.Stop(); return buffer; }

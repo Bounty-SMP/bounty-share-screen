@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -32,6 +33,15 @@ namespace BountyLens
             req.AllowAutoRedirect = false;
             if (token != null) req.Headers["x-scan-token"] = token;
             byte[] data = Encoding.UTF8.GetBytes(json.Serialize(body));
+            if (data.Length > 8192) // lists of file names shrink to about a tenth
+            {
+                using (MemoryStream packed = new MemoryStream())
+                {
+                    using (GZipStream z = new GZipStream(packed, CompressionMode.Compress, true)) z.Write(data, 0, data.Length);
+                    data = packed.ToArray();
+                }
+                req.Headers["x-lens-encoding"] = "gzip";
+            }
             try
             {
                 using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);

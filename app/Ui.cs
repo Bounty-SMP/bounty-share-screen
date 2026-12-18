@@ -199,6 +199,8 @@ namespace BountyLens
         [STAThread]
         public static void Main()
         {
+            // Below normal priority: the scan gives way to the game.
+            using (Process self = Process.GetCurrentProcess()) self.PriorityClass = ProcessPriorityClass.BelowNormal;
             new Application().Run(Ui.Build());
         }
     }

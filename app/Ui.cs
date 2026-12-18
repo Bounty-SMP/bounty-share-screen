@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
@@ -66,7 +67,7 @@ namespace BountyLens
       <Button x:Name='Cancel' DockPanel.Dock='Bottom' Content='Cancel' Background='Transparent' Foreground='#9DA1A9' Height='40' Margin='0,8,0,0'/>
       <Button x:Name='Agree' DockPanel.Dock='Bottom' Content='Agree and scan' IsEnabled='False'/>
       <CheckBox x:Name='Age' DockPanel.Dock='Bottom' Foreground='#ECEBE6' FontSize='13' Margin='0,0,0,16' VerticalContentAlignment='Center'>
-        <TextBlock TextWrapping='Wrap' Text='I am 13 or older. If I am under 18, a parent or guardian is OK with this scan.'/>
+        <TextBlock TextWrapping='Wrap' Text='I agree to the terms and privacy page. I am 13 or older, and if I am under 18 a parent or guardian is OK with this scan.'/>
       </CheckBox>
       <StackPanel VerticalAlignment='Top'>
         <TextBlock Style='{StaticResource H}' Text='Before the scan'/>
@@ -75,7 +76,7 @@ namespace BountyLens
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, and names of .exe and .jar files that were run, opened, downloaded or deleted.'/>
         <TextBlock Text='It never touches' FontWeight='SemiBold'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Passwords, browser history, personal files, messages or your screen.'/>
-        <TextBlock><Hyperlink x:Name='Privacy' Foreground='#8AB4FF'>Read everything we collect</Hyperlink></TextBlock>
+        <TextBlock><Hyperlink x:Name='Privacy' Foreground='#8AB4FF'>Read everything we collect</Hyperlink>   <Hyperlink x:Name='Terms' Foreground='#8AB4FF'>Terms</Hyperlink></TextBlock>
       </StackPanel>
     </DockPanel>
 
@@ -130,7 +131,7 @@ namespace BountyLens
 
         public static Window Build()
         {
-            Window w = (Window)XamlReader.Parse(Xaml);
+            Window w = (Window)XamlReader.Parse(Xaml.Replace("Bounty Share Screen", Config.Brand).Replace("BountySMP", Config.Community));
             TextBox pin = Get<TextBox>(w, "Pin");
             Button next = Get<Button>(w, "Continue");
             TextBlock error = Get<TextBlock>(w, "PinError");
@@ -165,6 +166,7 @@ namespace BountyLens
 
             Get<Button>(w, "Cancel").Click += delegate { w.Close(); };
             Get<Button>(w, "Close").Click += delegate { w.Close(); };
+            Get<System.Windows.Documents.Hyperlink>(w, "Terms").Click += delegate { Process.Start(Config.Server + "/terms"); };
             Get<System.Windows.Documents.Hyperlink>(w, "Privacy").Click += delegate { Process.Start(Config.Server + "/privacy"); };
 
             Get<Button>(w, "Agree").Click += delegate
@@ -178,7 +180,9 @@ namespace BountyLens
                     Scanner scanner = Scanner.ForThisPc();
                     scanner.ProgramPatterns = claim.Programs;
                     scanner.Progress = delegate(string step, double value) { job.ReportProgress((int)(value * 100), step); };
-                    Api.Report(claim, scanner.Run(claim.Needles, true));
+                    Dictionary<string, object> result = scanner.Run(claim.Needles, true);
+                    result["consent"] = true; // only reachable through "Agree and scan"
+                    Api.Report(claim, result);
                 };
                 job.ProgressChanged += delegate(object s, ProgressChangedEventArgs e) { SetProgress(w, (string)e.UserState, e.ProgressPercentage / 100.0); };
                 job.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)

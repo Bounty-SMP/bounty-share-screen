@@ -21,6 +21,10 @@ namespace BountyLens
         readonly string profile, appData, localAppData;
         readonly List<string> notes = new List<string>();
         readonly List<string> gaps = new List<string>(); // checks that could not run
+        readonly List<object> deletedAt = new List<object>();
+        long binChanged;
+
+        static long Millis(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
         public Action<string, double> Progress = delegate { };
         public string[] ProgramPatterns = new string[0];
 
@@ -61,6 +65,11 @@ namespace BountyLens
             Progress("Checking deleted and downloaded files", 0.88);
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["processes"] = processes;
+            // Times only, so the server can tell what changed after staff asked.
+            result["now"] = Millis(DateTime.UtcNow);
+            result["booted"] = includeSystem ? Millis(DateTime.UtcNow.AddSeconds(-(double)Stopwatch.GetTimestamp() / Stopwatch.Frequency)) : 0L;
+            result["os"] = Environment.OSVersion.Version.ToString();
+            result["modsModified"] = ModsModified(gameDirs);
             result["mods"] = mods;
             result["loggedMods"] = LoggedMods(gameDirs);
             result["versions"] = Versions(gameDirs);
@@ -68,6 +77,8 @@ namespace BountyLens
             result["programs"] = includeSystem ? RunningMatches() : new List<string>();
             result["executed"] = executed;
             result["deleted"] = includeSystem ? Deleted() : new List<string>();
+            result["deletedAt"] = deletedAt;
+            result["binChanged"] = binChanged;
             result["downloads"] = Programs(Path.Combine(profile, "Downloads"), 3, 1500);
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
             result["notes"] = notes;
@@ -261,6 +272,25 @@ namespace BountyLens
             return new List<string>(names.Keys);
         }
 
+        long ModsModified(List<string> gameDirs)
+        {
+            long newest = 0;
+            foreach (string folder in ModFolders(gameDirs))
+            {
+                try
+                {
+                    foreach (string f in Directory.GetFiles(folder, "*.jar")) newest = Math.Max(newest, Millis(File.GetLastWriteTimeUtc(f)));
+                    bool indexWrite = false;
+                    DateTime folderTime = Directory.GetLastWriteTimeUtc(folder);
+                    foreach (FileSystemInfo other in new DirectoryInfo(folder).GetFileSystemInfos())
+                        if (!other.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && Math.Abs((other.LastWriteTimeUtc - folderTime).TotalSeconds) < 2) indexWrite = true;
+                    if (!indexWrite) newest = Math.Max(newest, Millis(folderTime)); // a removed jar only moves the folder time
+                }
+                catch (Exception e) { notes.Add("Could not read mod folder times: " + e.GetType().Name); }
+            }
+            return newest;
+        }
+
         static bool LooksLikeJar(string file)
         {
             using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -368,6 +398,10 @@ namespace BountyLens
                     Dictionary<string, object> d = new Dictionary<string, object>();
                     Match name = Regex.Match(cmd, "--username\\s+\"?([A-Za-z0-9_]{1,16})");
                     d["username"] = name.Success ? name.Groups[1].Value : "";
+                    Match version = Regex.Match(cmd, "--version\\s+\"?([A-Za-z0-9_.+-]{1,60})");
+                    d["version"] = version.Success ? version.Groups[1].Value : "";
+                    try { using (Process p = Process.GetProcessById(pid)) d["started"] = Millis(p.StartTime.ToUniversalTime()); }
+                    catch (Exception e) { gaps.Add("Could not read when the game started: " + e.GetType().Name); }
                     d["pid"] = pid;
                     d["agents"] = agents;
                     d["modules"] = modules;
@@ -686,6 +720,7 @@ namespace BountyLens
                 try
                 {
                     if (!Directory.Exists(bin)) continue;
+                    binChanged = Math.Max(binChanged, Millis(Directory.GetLastWriteTimeUtc(bin)));
                     foreach (string info in Directory.GetFiles(bin, "$I*"))
                     {
                         byte[] b = File.ReadAllBytes(info);
@@ -694,7 +729,13 @@ namespace BountyLens
                         int offset = BitConverter.ToInt64(b, 0) == 2 ? 28 : 24;
                         string original = Encoding.Unicode.GetString(b, offset, b.Length - offset).TrimEnd('\0');
                         if (original.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || original.EndsWith(".jar", StringComparison.OrdinalIgnoreCase))
+                            {
                             result.Add(Redact(original));
+                            Dictionary<string, object> d = new Dictionary<string, object>();
+                            d["path"] = Redact(original);
+                            d["time"] = Millis(DateTime.FromFileTimeUtc(BitConverter.ToInt64(b, 16))); // when it was deleted
+                            deletedAt.Add(d);
+                        }
                     }
                 }
                 catch (Exception e) { notes.Add("Recycle Bin check failed: " + e.GetType().Name); }

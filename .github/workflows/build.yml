@@ -15,10 +15,17 @@ jobs:
       - name: Build
         shell: powershell
         run: .\app\build.ps1 -Server https://screenshare.bountysmp.vip -Out "$pwd\BountyShareScreen.exe"
+      - name: Build Sail
+        shell: powershell
+        run: .\app\build.ps1 -Server https://sharescreen.sailsmp.net -Brand "Sail Share Screen" -Community SailSMP -Out "$pwd\SailShareScreen.exe"
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: BountyShareScreen.exe
+          subject-path: |
+            BountyShareScreen.exe
+            SailShareScreen.exe
       - uses: actions/upload-artifact@v4
         with:
           name: BountyShareScreen
-          path: BountyShareScreen.exe
+          path: |
+            BountyShareScreen.exe
+            SailShareScreen.exe

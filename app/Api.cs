@@ -60,7 +60,7 @@ namespace BountyLens
                         try { err = json.Deserialize<Dictionary<string, object>>(r.ReadToEnd()); } catch (ArgumentException) { }
                         if (err != null && err.TryGetValue("error", out message)) throw new Exception(Convert.ToString(message));
                     }
-                throw new Exception("Could not reach the BountySMP server. Check your internet and try again.");
+                throw new Exception("Could not reach the " + Config.Community + " server. Check your internet and try again.");
             }
         }
 

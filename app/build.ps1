@@ -1,0 +1,22 @@
+param(
+    [Parameter(Mandatory = $true)][string]$Server,   # e.g. https://ss.your-domain.com
+    [string]$Out = "$PSScriptRoot\BountyShareScreen.exe",
+    [string]$Main = 'BountyLens.Program',
+    [string[]]$Extra = @(),
+    [string]$Target = 'winexe'
+)
+$ErrorActionPreference = 'Stop'
+$fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+$config = Join-Path ([IO.Path]::GetTempPath()) "lens-config-$PID.cs"
+"namespace BountyLens { static class Config { public const string Server = `"$($Server.TrimEnd('/'))`"; } }" |
+    Out-File -Encoding utf8 $config
+$info = "$PSScriptRoot\AssemblyInfo.cs"
+$refs = 'System.dll', 'System.Core.dll', 'System.Management.dll', 'System.Web.Extensions.dll', 'System.IO.Compression.dll',
+    'System.Xaml.dll', 'WPF\PresentationFramework.dll', 'WPF\PresentationCore.dll', 'WPF\WindowsBase.dll' |
+    ForEach-Object { "/r:$fw\$_" }
+$sources = @("$PSScriptRoot\Scanner.cs", "$PSScriptRoot\Api.cs", "$PSScriptRoot\Ui.cs", $info, $config) + $Extra
+& "$fw\csc.exe" /nologo /warn:4 /platform:x64 /optimize+ "/target:$Target" "/main:$Main" "/win32manifest:$PSScriptRoot\app.manifest" "/out:$Out" @refs @sources
+$code = $LASTEXITCODE
+Remove-Item $config
+if ($code -ne 0) { throw "build failed" }
+Get-FileHash $Out -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $Out" }

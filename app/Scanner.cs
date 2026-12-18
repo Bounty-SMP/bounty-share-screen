@@ -1,0 +1,591 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+// Collects exactly what the "What we collect" page lists. No detection rules live here:
+// the server sends the memory strings per scan and does all the judging.
+namespace BountyLens
+{
+    public class Scanner
+    {
+        readonly string profile, appData, localAppData;
+        readonly List<string> notes = new List<string>();
+        readonly List<string> gaps = new List<string>(); // checks that could not run
+        public Action<string, double> Progress = delegate { };
+
+        public Scanner(string profile, string appData, string localAppData)
+        {
+            this.profile = profile;
+            this.appData = appData;
+            this.localAppData = localAppData;
+        }
+
+        public static Scanner ForThisPc()
+        {
+            return new Scanner(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        }
+
+        string Redact(string p)
+        {
+            if (p == null) return "";
+            p = Regex.Replace(p, Regex.Escape(profile), "%USERPROFILE%", RegexOptions.IgnoreCase);
+            p = Regex.Replace(p, "(?:[A-Za-z]:|\\\\Device\\\\HarddiskVolume\\d+)[\\\\/]Users[\\\\/][^\\\\/]+", "%USERPROFILE%", RegexOptions.IgnoreCase);
+            string user = Environment.UserName;
+            if (user.Length >= 3) p = Regex.Replace(p, Regex.Escape(user), "%USERNAME%", RegexOptions.IgnoreCase);
+            return Regex.Replace(p, "OneDrive - [^\\\\/]+", "OneDrive", RegexOptions.IgnoreCase);
+        }
+
+        public Dictionary<string, object> Run(string[] needles, bool includeSystem)
+        {
+            Progress("Looking at the running game", 0.05);
+            List<string> gameDirs = new List<string>();
+            List<object> processes = includeSystem ? Processes(needles, gameDirs) : new List<object>();
+            Progress("Checking mods", 0.45);
+            List<object> mods = Mods(gameDirs);
+            Progress("Checking program history", 0.75);
+            List<string> executed = includeSystem ? Executed() : new List<string>();
+            Progress("Checking deleted and downloaded files", 0.88);
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["processes"] = processes;
+            result["mods"] = mods;
+            result["loggedMods"] = LoggedMods(gameDirs);
+            result["versions"] = Versions(gameDirs);
+            result["executed"] = executed;
+            result["deleted"] = includeSystem ? Deleted() : new List<string>();
+            result["downloads"] = Programs(Path.Combine(profile, "Downloads"), 3, 1500);
+            result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
+            result["notes"] = notes;
+            result["gaps"] = gaps;
+            Progress("Sending results", 0.96);
+            return result;
+        }
+
+        // ---- mods ----
+
+        List<string> GameRoots(List<string> gameDirs)
+        {
+            List<string> roots = new List<string>(gameDirs);
+            roots.Add(Path.Combine(appData, ".minecraft"));
+            string[] containers = {
+                Path.Combine(appData, "ModrinthApp\\profiles"),
+                Path.Combine(appData, "PrismLauncher\\instances"),
+                Path.Combine(appData, "com.modrinth.theseus\\profiles"),
+                Path.Combine(profile, "curseforge\\minecraft\\Instances")
+            };
+            foreach (string c in containers)
+            {
+                foreach (string d in SafeDirs(c))
+                {
+                    roots.Add(d);
+                    roots.Add(Path.Combine(d, ".minecraft"));
+                    roots.Add(Path.Combine(d, "minecraft"));
+                }
+            }
+            return roots;
+        }
+
+        List<string> ModFolders(List<string> gameDirs)
+        {
+            List<string> roots = GameRoots(gameDirs);
+            List<string> folders = new List<string>();
+            foreach (string r in roots)
+            {
+                string mods = Path.Combine(r, "mods");
+                if (Directory.Exists(mods) && !folders.Exists(delegate(string x) { return string.Equals(x, mods, StringComparison.OrdinalIgnoreCase); }))
+                    folders.Add(mods);
+            }
+            return folders;
+        }
+
+        List<object> Mods(List<string> gameDirs)
+        {
+            List<object> found = new List<object>();
+            foreach (string folder in ModFolders(gameDirs))
+            {
+                foreach (string file in Programs(folder, 2, 4000, false))
+                {
+                    if (found.Count >= 2000) { gaps.Add("Too many mod files; some were not checked."); return found; }
+                    if (!file.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && !file.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase)) continue;
+                    try { found.Add(ReadJar(file)); }
+                    catch (Exception e) { gaps.Add("Could not read " + Redact(file) + ": " + e.GetType().Name); }
+                }
+            }
+            return found;
+        }
+
+        Dictionary<string, object> ReadJar(string file)
+        {
+            string sha1;
+            using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (SHA1 h = SHA1.Create())
+                sha1 = BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+
+            List<string> ids = new List<string>();
+            Dictionary<string, bool> packages = new Dictionary<string, bool>();
+            try
+            {
+                using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+                {
+                    ReadEntries(zip, ids, packages, 0);
+                }
+            }
+            catch (InvalidDataException) { notes.Add("Not a readable jar: " + Redact(file)); }
+
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["path"] = Redact(file);
+            d["sha1"] = sha1;
+            d["ids"] = ids;
+            d["packages"] = new List<string>(packages.Keys);
+            return d;
+        }
+
+        static void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level)
+        {
+            foreach (ZipArchiveEntry e in zip.Entries)
+            {
+                if (e.FullName.EndsWith(".class"))
+                {
+                    string[] parts = e.FullName.Split('/');
+                    int depth = Math.Min(parts.Length - 1, 3);
+                    if (depth > 0 && packages.Count < 3000) packages[string.Join("/", parts, 0, depth)] = true;
+                }
+                else if (level < 2 && e.FullName.StartsWith("META-INF/") && e.FullName.EndsWith(".jar") && e.Length < 20000000)
+                {
+                    using (MemoryStream copy = new MemoryStream())
+                    {
+                        using (Stream inner = e.Open()) inner.CopyTo(copy);
+                        copy.Position = 0;
+                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1);
+                    }
+                }
+                else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)
+                {
+                    using (StreamReader r = new StreamReader(e.Open()))
+                    {
+                        Match m = Regex.Match(r.ReadToEnd(), "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
+                        if (m.Success && ids.Count < 20) ids.Add(m.Groups[1].Value);
+                    }
+                }
+            }
+        }
+
+        // ---- game logs and installed versions ----
+
+        // Fabric and Quilt print every loaded mod at startup, so the log remembers mods that were deleted later.
+        // Logs also hold chat: only the mod ids from that list are kept, and nothing else leaves the PC.
+        List<string> LoggedMods(List<string> gameDirs)
+        {
+            Dictionary<string, bool> ids = new Dictionary<string, bool>();
+            foreach (string root in GameRoots(gameDirs))
+            {
+                string logs = Path.Combine(root, "logs");
+                if (!Directory.Exists(logs)) continue;
+                try
+                {
+                    List<FileInfo> files = new List<FileInfo>();
+                    foreach (FileInfo f in new DirectoryInfo(logs).GetFiles())
+                        if ((f.Name == "latest.log" || f.Name.EndsWith(".log.gz")) && f.Length < 20000000 && f.LastWriteTimeUtc > DateTime.UtcNow.AddDays(-14))
+                            files.Add(f);
+                    files.Sort(delegate(FileInfo x, FileInfo y) { return y.LastWriteTimeUtc.CompareTo(x.LastWriteTimeUtc); });
+                    for (int i = 0; i < files.Count && i < 15; i++) ReadModList(files[i].FullName, ids);
+                }
+                catch (Exception e) { notes.Add("Could not read game logs: " + e.GetType().Name); }
+            }
+            return new List<string>(ids.Keys);
+        }
+
+        static void ReadModList(string file, Dictionary<string, bool> ids)
+        {
+            using (FileStream raw = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (Stream s = file.EndsWith(".gz") ? (Stream)new GZipStream(raw, CompressionMode.Decompress) : raw)
+            using (StreamReader r = new StreamReader(s))
+            {
+                bool inList = false;
+                string line;
+                for (int n = 0; n < 200000 && (line = r.ReadLine()) != null; n++)
+                {
+                    if (line.StartsWith("["))
+                        inList = Regex.IsMatch(line, "^\\[[^\\]]*\\] \\[[^\\]]*INFO\\]:?( \\([^)]*\\))? Loading \\d+ mods:\\s*$");
+                    else if (inList && ids.Count < 1000)
+                    {
+                        Match m = Regex.Match(line, "^\\s*(?:[|\\\\]-- |- )([a-z][a-z0-9_-]{1,63}) ");
+                        if (m.Success) ids[m.Groups[1].Value] = true;
+                    }
+                }
+            }
+        }
+
+        List<string> Versions(List<string> gameDirs)
+        {
+            Dictionary<string, bool> names = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (string root in GameRoots(gameDirs))
+                foreach (string d in SafeDirs(Path.Combine(root, "versions")))
+                    if (names.Count < 300) names[Redact(Path.GetFileName(d))] = true;
+            return new List<string>(names.Keys);
+        }
+
+        // ---- running game ----
+
+        List<object> Processes(string[] needles, List<string> gameDirs)
+        {
+            List<object> result = new List<object>();
+            try
+            {
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'javaw.exe' OR Name = 'java.exe'"))
+                foreach (ManagementObject o in q.Get())
+                {
+                    string cmd = o["CommandLine"] as string ?? "";
+                    if (cmd.IndexOf("minecraft", StringComparison.OrdinalIgnoreCase) < 0 && cmd.IndexOf("--gameDir", StringComparison.Ordinal) < 0) continue;
+                    int pid = Convert.ToInt32(o["ProcessId"]);
+
+                    Match dir = Regex.Match(cmd, "--gameDir\\s+(?:\"([^\"]+)\"|(\\S+))");
+                    if (dir.Success) gameDirs.Add(dir.Groups[1].Success ? dir.Groups[1].Value : dir.Groups[2].Value);
+
+                    // Only the agent paths leave the PC. The full command line holds the session token.
+                    List<string> agents = new List<string>();
+                    foreach (Match a in Regex.Matches(cmd, "\"-(?:javaagent|agentpath|agentlib):([^\"]+)\"|-(?:javaagent|agentpath|agentlib):(\\S+)"))
+                        agents.Add(Redact((a.Groups[1].Success ? a.Groups[1].Value : a.Groups[2].Value).Split('=')[0])); // options can hold tokens
+
+                    List<string> modules = new List<string>();
+                    try
+                    {
+                        using (Process p = Process.GetProcessById(pid))
+                            foreach (ProcessModule m in p.Modules)
+                                if (modules.Count < 1000 && m.FileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) modules.Add(Redact(m.FileName));
+                    }
+                    catch (Exception e) { gaps.Add("Could not list DLLs of the game: " + e.GetType().Name); }
+
+                    Dictionary<string, object> d = new Dictionary<string, object>();
+                    Match name = Regex.Match(cmd, "--username\\s+\"?([A-Za-z0-9_]{1,16})");
+                    d["username"] = name.Success ? name.Groups[1].Value : "";
+                    d["pid"] = pid;
+                    d["agents"] = agents;
+                    d["modules"] = modules;
+                    d["memoryHits"] = ScanMemory(pid, needles);
+                    d["unsigned"] = Unsigned(modules, pid);
+                    d["injected"] = Injection(pid);
+                    d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
+                    result.Add(d);
+                }
+            }
+            catch (Exception e) { gaps.Add("Process check failed: " + e.GetType().Name); }
+            return result;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MBI
+        {
+            public IntPtr BaseAddress, AllocationBase;
+            public uint AllocationProtect, Align1;
+            public IntPtr RegionSize;
+            public uint State, Protect, Type, Align2;
+        }
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll")] static extern IntPtr VirtualQueryEx(IntPtr h, IntPtr address, out MBI info, IntPtr length);
+        [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
+
+        // Read-only search for the server's strings. Nothing is copied off the PC except which strings matched.
+        List<string> ScanMemory(int pid, string[] needles)
+        {
+            List<string> hits = new List<string>();
+            if (needles == null || needles.Length == 0) return hits;
+            IntPtr h = OpenProcess(0x0400 | 0x0010, false, pid);
+            if (h == IntPtr.Zero) { gaps.Add("Could not open the game's memory. If it runs as administrator, run this as administrator too."); return hits; }
+            try
+            {
+                Encoding latin = Encoding.GetEncoding(28591);
+                const int chunk = 4 * 1024 * 1024, overlap = 256;
+                byte[] buffer = new byte[chunk];
+                long address = 0, total = 0;
+                List<string> left = new List<string>(needles);
+                Stopwatch timer = Stopwatch.StartNew();
+                MBI info;
+                while (left.Count > 0 && VirtualQueryEx(h, new IntPtr(address), out info, new IntPtr(Marshal.SizeOf(typeof(MBI)))) != IntPtr.Zero)
+                {
+                    long start = info.BaseAddress.ToInt64(), size = info.RegionSize.ToInt64();
+                    bool readable = info.State == 0x1000 && (info.Protect & 0x101) == 0; // committed, not guard or no-access
+                    for (long off = 0; readable && off < size && left.Count > 0; off += chunk - overlap)
+                    {
+                        IntPtr read;
+                        if (!ReadProcessMemory(h, new IntPtr(start + off), buffer, new IntPtr(Math.Min(chunk, size - off)), out read) && read.ToInt64() == 0) continue;
+                        string text = latin.GetString(buffer, 0, (int)read.ToInt64());
+                        total += text.Length;
+                        for (int i = left.Count - 1; i >= 0; i--)
+                            if (text.IndexOf(left[i], StringComparison.Ordinal) >= 0) { hits.Add(left[i]); left.RemoveAt(i); }
+                    }
+                    if (size <= 0 || start + size <= address) break;
+                    address = start + size;
+                    if (timer.Elapsed.TotalSeconds > 240 || total > 12L * 1024 * 1024 * 1024) { gaps.Add("Memory check stopped early (limit reached)."); break; }
+                }
+                if (total == 0) gaps.Add("Memory check read nothing.");
+            }
+            finally { CloseHandle(h); }
+            return hits;
+        }
+
+        // ---- injection ----
+
+        [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, int id);
+        [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr thread, int infoClass, out IntPtr info, int length, IntPtr returned);
+        [DllImport("wintrust.dll", CharSet = CharSet.Unicode)] static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref TrustData data);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct TrustFile { public int Size; [MarshalAs(UnmanagedType.LPWStr)] public string Path; public IntPtr File, Subject; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct TrustData
+        {
+            public int Size; public IntPtr Policy, Sip; public int Ui, Revocation, Union; public IntPtr Info;
+            public int State; public IntPtr StateData, Url; public int Flags, Context; public IntPtr Settings;
+        }
+
+        static bool IsSigned(string path)
+        {
+            TrustFile file = new TrustFile();
+            file.Size = Marshal.SizeOf(typeof(TrustFile));
+            file.Path = path;
+            IntPtr p = Marshal.AllocHGlobal(file.Size);
+            try
+            {
+                Marshal.StructureToPtr(file, p, false);
+                TrustData data = new TrustData();
+                data.Size = Marshal.SizeOf(typeof(TrustData));
+                data.Ui = 2;           // no windows
+                data.Union = 1;        // a file
+                data.Info = p;
+                data.Flags = 0x1000;   // cached certificates only, no network
+                Guid action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+                return WinVerifyTrust(new IntPtr(-1), ref action, ref data) == 0;
+            }
+            finally { Marshal.DestroyStructure(p, typeof(TrustFile)); Marshal.FreeHGlobal(p); }
+        }
+
+        // DLLs outside Windows that have no valid signature, or whose file has been removed since loading.
+        List<string> Unsigned(List<string> redacted, int pid)
+        {
+            List<string> result = new List<string>();
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                    foreach (ProcessModule m in p.Modules)
+                    {
+                        string f = m.FileName;
+                        if (result.Count >= 200 || !f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || f.StartsWith(windows, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!File.Exists(f) || !IsSigned(f)) result.Add(Redact(f));
+                    }
+            }
+            catch (Exception e) { gaps.Add("Could not check DLL signatures: " + e.GetType().Name); }
+            return result;
+        }
+
+        // Code that was loaded without Windows' loader: a program image, or a thread, inside plain private memory.
+        List<string> Injection(int pid)
+        {
+            List<string> found = new List<string>();
+            IntPtr h = OpenProcess(0x0400 | 0x0010, false, pid);
+            if (h == IntPtr.Zero) { gaps.Add("Could not look for injected code."); return found; }
+            try
+            {
+                IntPtr size = new IntPtr(Marshal.SizeOf(typeof(MBI)));
+                byte[] head = new byte[4096];
+                long address = 0;
+                int images = 0;
+                MBI info;
+                while (VirtualQueryEx(h, new IntPtr(address), out info, size) != IntPtr.Zero)
+                {
+                    long start = info.BaseAddress.ToInt64(), length = info.RegionSize.ToInt64();
+                    if (info.State == 0x1000 && info.Type == 0x20000 && info.BaseAddress == info.AllocationBase && (info.Protect & 0x101) == 0)
+                    {
+                        IntPtr read;
+                        if (ReadProcessMemory(h, info.BaseAddress, head, new IntPtr(Math.Min(4096, length)), out read) && read.ToInt64() >= 1024 && head[0] == 'M' && head[1] == 'Z')
+                        {
+                            int pe = BitConverter.ToInt32(head, 0x3C);
+                            if (pe > 0 && pe < read.ToInt64() - 4 && head[pe] == 'P' && head[pe + 1] == 'E' && head[pe + 2] == 0 && head[pe + 3] == 0 && ++images <= 10)
+                                found.Add("Hidden program image at 0x" + start.ToString("x"));
+                        }
+                    }
+                    if (length <= 0 || start + length <= address) break;
+                    address = start + length;
+                }
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    int rogue = 0;
+                    foreach (ProcessThread t in p.Threads)
+                    {
+                        IntPtr th = OpenThread(0x0040, false, t.Id);
+                        if (th == IntPtr.Zero) continue;
+                        IntPtr entry;
+                        if (NtQueryInformationThread(th, 9, out entry, IntPtr.Size, IntPtr.Zero) == 0 && entry != IntPtr.Zero
+                            && VirtualQueryEx(h, entry, out info, size) != IntPtr.Zero && info.Type == 0x20000 && ++rogue <= 10)
+                            found.Add("Thread running from hidden code at 0x" + entry.ToInt64().ToString("x"));
+                        CloseHandle(th);
+                    }
+                }
+            }
+            catch (Exception e) { gaps.Add("Injection check failed: " + e.GetType().Name); }
+            finally { CloseHandle(h); }
+            return found;
+        }
+
+        // A mods folder that changed while the game was open is how "self destruct" clients hide.
+        List<string> ChangedSinceStart(int pid, List<string> gameDirs)
+        {
+            List<string> changed = new List<string>();
+            try
+            {
+                DateTime started;
+                using (Process p = Process.GetProcessById(pid)) started = p.StartTime.ToUniversalTime().AddMinutes(1);
+                foreach (string folder in ModFolders(gameDirs))
+                {
+                    bool touched = Directory.GetLastWriteTimeUtc(folder) > started;
+                    foreach (string f in Directory.GetFiles(folder, "*.jar"))
+                        if (File.GetLastWriteTimeUtc(f) > started) touched = true;
+                    if (touched) changed.Add(Redact(folder));
+                }
+            }
+            catch (Exception e) { notes.Add("Could not compare mod folder times: " + e.GetType().Name); }
+            return changed;
+        }
+
+        List<string> EnvAgents()
+        {
+            List<string> found = new List<string>();
+            foreach (string name in new string[] { "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS" })
+                foreach (EnvironmentVariableTarget target in new EnvironmentVariableTarget[] { EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine })
+                {
+                    string v = Environment.GetEnvironmentVariable(name, target);
+                    if (v == null) continue;
+                    foreach (Match a in Regex.Matches(v, "-(?:javaagent|agentpath|agentlib):([^\\s\"=]+)"))
+                        found.Add(name + ": " + Redact(a.Groups[1].Value));
+                }
+            return found;
+        }
+
+        // ---- traces ----
+
+        List<string> Executed()
+        {
+            Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (RegistryKey root = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist"))
+                    if (root != null)
+                        foreach (string g in root.GetSubKeyNames())
+                            using (RegistryKey count = root.OpenSubKey(g + "\\Count"))
+                                if (count != null)
+                                    foreach (string n in count.GetValueNames()) Keep(seen, Rot13(n));
+                using (RegistryKey store = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store"))
+                    if (store != null)
+                        foreach (string n in store.GetValueNames()) Keep(seen, n);
+            }
+            catch (Exception e) { notes.Add("Program history check failed: " + e.GetType().Name); }
+            try
+            {
+                // Windows' own record of recently run programs (Background Activity Moderator).
+                string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+                using (RegistryKey bam = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings\\" + sid))
+                    if (bam != null)
+                        foreach (string n in bam.GetValueNames()) Keep(seen, n);
+            }
+            catch (System.Security.SecurityException) { notes.Add("Windows did not allow reading the recent program record."); }
+            return new List<string>(seen.Keys);
+        }
+
+        void Keep(Dictionary<string, bool> seen, string path)
+        {
+            if (seen.Count < 3000 && (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)))
+                seen[Redact(path)] = true;
+        }
+
+        static string Rot13(string s)
+        {
+            char[] c = s.ToCharArray();
+            for (int i = 0; i < c.Length; i++)
+            {
+                if (c[i] >= 'a' && c[i] <= 'z') c[i] = (char)('a' + (c[i] - 'a' + 13) % 26);
+                else if (c[i] >= 'A' && c[i] <= 'Z') c[i] = (char)('A' + (c[i] - 'A' + 13) % 26);
+            }
+            return new string(c);
+        }
+
+        List<string> Deleted()
+        {
+            List<string> result = new List<string>();
+            string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
+            {
+                if (drive.DriveType != DriveType.Fixed || !drive.IsReady) continue;
+                string bin = Path.Combine(drive.RootDirectory.FullName, "$Recycle.Bin\\" + sid);
+                try
+                {
+                    if (!Directory.Exists(bin)) continue;
+                    foreach (string info in Directory.GetFiles(bin, "$I*"))
+                    {
+                        byte[] b = File.ReadAllBytes(info);
+                        if (b.Length < 30 || result.Count >= 3000) continue;
+                        // $I format: version 2 has a length field at 24, version 1 starts the path there.
+                        int offset = BitConverter.ToInt64(b, 0) == 2 ? 28 : 24;
+                        string original = Encoding.Unicode.GetString(b, offset, b.Length - offset).TrimEnd('\0');
+                        if (original.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || original.EndsWith(".jar", StringComparison.OrdinalIgnoreCase))
+                            result.Add(Redact(original));
+                    }
+                }
+                catch (Exception e) { notes.Add("Recycle Bin check failed: " + e.GetType().Name); }
+            }
+            return result;
+        }
+
+        List<string> Programs(string root, int depth, int cap)
+        {
+            List<string> result = new List<string>();
+            foreach (string f in Programs(root, depth, cap, true)) result.Add(Redact(f));
+            return result;
+        }
+
+        List<string> Programs(string root, int depth, int cap, bool onlyPrograms)
+        {
+            List<string> result = new List<string>();
+            Queue<KeyValuePair<string, int>> queue = new Queue<KeyValuePair<string, int>>();
+            queue.Enqueue(new KeyValuePair<string, int>(root, 0));
+            while (queue.Count > 0 && result.Count < cap)
+            {
+                KeyValuePair<string, int> item = queue.Dequeue();
+                try
+                {
+                    foreach (string f in Directory.GetFiles(item.Key))
+                    {
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (!onlyPrograms || ext == ".jar" || ext == ".exe") result.Add(f);
+                        if (result.Count >= cap) break;
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (item.Value < depth)
+                    foreach (string d in SafeDirs(item.Key)) queue.Enqueue(new KeyValuePair<string, int>(d, item.Value + 1));
+            }
+            return result;
+        }
+
+        static string[] SafeDirs(string path)
+        {
+            try { return Directory.Exists(path) ? Directory.GetDirectories(path) : new string[0]; }
+            catch (IOException) { return new string[0]; }
+            catch (UnauthorizedAccessException) { return new string[0]; }
+        }
+    }
+}

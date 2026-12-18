@@ -1,0 +1,77 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace BountyLens
+{
+    public class Claim
+    {
+        public string Token, Staff, Player;
+        public string[] Needles;
+    }
+
+    public static class Api
+    {
+        static Dictionary<string, object> Post(string path, object body, string token)
+        {
+            Uri uri = new Uri(Config.Server + path);
+            // Plain http is only allowed to this same PC, for testing.
+            if (uri.Scheme != "https" && !uri.IsLoopback) throw new Exception("This build points to an insecure server.");
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            JavaScriptSerializer json = new JavaScriptSerializer();
+            json.MaxJsonLength = 8 * 1024 * 1024;
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            req.UserAgent = "BountyShareScreen/1.0";
+            req.Timeout = 30000;
+            req.AllowAutoRedirect = false;
+            if (token != null) req.Headers["x-scan-token"] = token;
+            byte[] data = Encoding.UTF8.GetBytes(json.Serialize(body));
+            try
+            {
+                using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+                using (WebResponse res = req.GetResponse())
+                using (StreamReader r = new StreamReader(res.GetResponseStream()))
+                    return json.Deserialize<Dictionary<string, object>>(r.ReadToEnd());
+            }
+            catch (WebException e)
+            {
+                HttpWebResponse res = e.Response as HttpWebResponse;
+                if (res != null)
+                    using (StreamReader r = new StreamReader(res.GetResponseStream()))
+                    {
+                        object message;
+                        Dictionary<string, object> err = null;
+                        try { err = json.Deserialize<Dictionary<string, object>>(r.ReadToEnd()); } catch (ArgumentException) { }
+                        if (err != null && err.TryGetValue("error", out message)) throw new Exception(Convert.ToString(message));
+                    }
+                throw new Exception("Could not reach the BountySMP server. Check your internet and try again.");
+            }
+        }
+
+        public static Claim Claim(string pin)
+        {
+            Dictionary<string, object> body = new Dictionary<string, object>();
+            body["pin"] = pin;
+            Dictionary<string, object> r = Post("/api/scan/claim", body, null);
+            Claim c = new Claim();
+            c.Token = (string)r["token"];
+            c.Staff = (string)r["staff"];
+            c.Player = (string)r["player"];
+            List<string> needles = new List<string>();
+            foreach (object n in (IEnumerable)r["needles"]) needles.Add((string)n);
+            c.Needles = needles.ToArray();
+            return c;
+        }
+
+        public static void Report(Claim claim, Dictionary<string, object> scan)
+        {
+            Post("/api/scan/report", scan, claim.Token);
+        }
+    }
+}

@@ -95,6 +95,8 @@ namespace BountyLens
             result["powershell"] = PowerShell(includeSystem);
             OtherDrives = includeSystem;
             result["files"] = Elsewhere();
+            result["options"] = Options(gameDirs);
+            result["clients"] = ClientJars(gameDirs);
             result["vm"] = includeSystem ? VirtualMachine() : "";
             result["macros"] = includeSystem ? Macros() : new List<string>();
             result["usb"] = includeSystem ? Usb() : new List<string>();
@@ -104,6 +106,86 @@ namespace BountyLens
             result["gaps"] = gaps;
             Progress("Sending results", 0.96);
             return result;
+        }
+
+        // ---- game settings and game file ----
+
+        // Minecraft keeps a mod's key settings after the mod is deleted. Only the cheat's name and
+        // x-ray pack names are taken from options.txt and the resource pack folder.
+        List<string> Options(List<string> gameDirs)
+        {
+            Dictionary<string, bool> found = new Dictionary<string, bool>();
+            Regex xray = new Regex("(?<![a-z])x[-_ ]?ray(?![a-z])", RegexOptions.IgnoreCase);
+            Regex against = new Regex("anti|no[-_ ]?x", RegexOptions.IgnoreCase);
+            foreach (string root in GameRoots(gameDirs))
+            {
+                try
+                {
+                    string file = Path.Combine(root, "options.txt");
+                    if (File.Exists(file) && new FileInfo(file).Length < 1000000)
+                        foreach (string line in File.ReadAllLines(file))
+                        {
+                            if (line.StartsWith("key_"))
+                            {
+                                int colon = line.LastIndexOf(':');
+                                string key = colon > 0 ? line.Substring(0, colon) : line;
+                                foreach (string name in Folders)
+                                    if (Regex.IsMatch(key, "(?<![a-z])" + Regex.Escape(name) + "(?![a-z])", RegexOptions.IgnoreCase)) found["bind:" + name.ToLowerInvariant()] = true;
+                            }
+                            else if (line.StartsWith("resourcePacks:"))
+                                foreach (Match pack in Regex.Matches(line, "\"file/([^\"]{1,120})\""))
+                                    if (xray.IsMatch(pack.Groups[1].Value) && !against.IsMatch(pack.Groups[1].Value)) found["pack-on:" + pack.Groups[1].Value] = true;
+                        }
+                    string packs = Path.Combine(root, "resourcepacks");
+                    if (Directory.Exists(packs))
+                        foreach (string entry in Directory.GetFileSystemEntries(packs))
+                        {
+                            string name = Path.GetFileName(entry);
+                            if (xray.IsMatch(name) && !against.IsMatch(name) && !found.ContainsKey("pack-on:" + name)) found["pack:" + name] = true;
+                        }
+                }
+                catch (Exception e) { notes.Add("Could not read game settings: " + e.GetType().Name); }
+                if (found.Count >= 40) break;
+            }
+            return new List<string>(found.Keys);
+        }
+
+        // Fingerprints of plain (unmodded) game files. The server compares them with Mojang's own.
+        List<object> ClientJars(List<string> gameDirs)
+        {
+            List<object> found = new List<object>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>();
+            List<string> homes = new List<string>(GameRoots(gameDirs));
+            homes.Add(Path.Combine(appData, "ModrinthApp\\meta"));
+            homes.Add(Path.Combine(appData, "com.modrinth.theseus\\meta"));
+            List<FileInfo> jars = new List<FileInfo>();
+            foreach (string home in homes)
+                foreach (string dir in SafeDirs(Path.Combine(home, "versions")))
+                {
+                    string id = Path.GetFileName(dir);
+                    if (!Regex.IsMatch(id, "^\\d+\\.\\d+(\\.\\d+)?$")) continue;
+                    FileInfo jar = new FileInfo(Path.Combine(dir, id + ".jar"));
+                    if (jar.Exists && jar.Length < 100000000 && !seen.ContainsKey(jar.FullName.ToLowerInvariant())) { seen[jar.FullName.ToLowerInvariant()] = true; jars.Add(jar); }
+                }
+            // the versions played most recently
+            jars.Sort(delegate(FileInfo a, FileInfo b) { return b.LastAccessTimeUtc.CompareTo(a.LastAccessTimeUtc); });
+            foreach (FileInfo jar in jars)
+            {
+                if (found.Count >= 4) break;
+                try
+                {
+                    using (FileStream s = new FileStream(jar.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (SHA1 h = SHA1.Create())
+                    {
+                        Dictionary<string, object> one = new Dictionary<string, object>();
+                        one["id"] = Path.GetFileNameWithoutExtension(jar.Name);
+                        one["sha1"] = BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+                        found.Add(one);
+                    }
+                }
+                catch (Exception e) { notes.Add("Could not check a game file: " + e.GetType().Name); }
+            }
+            return found;
         }
 
         // ---- mods ----

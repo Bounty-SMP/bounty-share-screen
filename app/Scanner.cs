@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
 using System.IO;
 using System.IO.Compression;
 using System.Management;
@@ -31,6 +32,7 @@ namespace BountyLens
         public string[] ProgramPatterns = new string[0];
         public string[] Domains = new string[0]; // cheat sites; only matches are ever reported
         public string[] Folders = new string[0]; // cheat settings folders to look for
+        public string[] Commands = new string[0];   // patterns for evidence-wiping commands
         public string[] Names = new string[0];   // cheat file names; only matches are reported from USB drives
 
         public Scanner(string profile, string appData, string localAppData)
@@ -89,6 +91,7 @@ namespace BountyLens
             result["sources"] = Sources();
             result["folders"] = CheatFolders(gameDirs);
             result["leftovers"] = Leftovers(gameDirs, includeSystem);
+            result["powershell"] = PowerShell(includeSystem);
             result["usb"] = includeSystem ? Usb() : new List<string>();
             result["lookups"] = includeSystem ? Lookups() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
@@ -373,6 +376,88 @@ namespace BountyLens
             }
             catch (Exception e) { notes.Add("Could not read recent files: " + e.GetType().Name); }
             return result;
+        }
+
+        // ---- PowerShell and log wiping ----
+
+        // Typed commands can hold passwords, so no line ever leaves the PC: only which rule or cheat name matched.
+        List<object> PowerShell(bool includeSystem)
+        {
+            List<object> result = new List<object>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            List<Regex> rules = new List<Regex>();
+            foreach (string rule in Commands) rules.Add(new Regex(rule, RegexOptions.IgnoreCase));
+            Regex cheat = Names.Length == 0 ? null : new Regex("(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase);
+            try
+            {
+                string folder = Path.Combine(appData, "Microsoft\\Windows\\PowerShell\\PSReadLine");
+                if (Directory.Exists(folder))
+                    foreach (string file in Directory.GetFiles(folder, "*_history.txt"))
+                        using (FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        {
+                            if (stream.Length > 1000000) stream.Seek(-1000000, SeekOrigin.End); // the newest part
+                            using (StreamReader reader = new StreamReader(stream))
+                            {
+                                string line;
+                                while ((line = reader.ReadLine()) != null) CommandLine("PowerShell history", line, rules, cheat, result, seen);
+                            }
+                        }
+            }
+            catch (Exception e) { notes.Add("Could not read PowerShell history: " + e.GetType().Name); }
+            if (!includeSystem) return result;
+            try
+            {
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'cmd.exe'"))
+                    foreach (ManagementObject o in q.Get())
+                        using (o) CommandLine("open command window", o["CommandLine"] as string, rules, cheat, result, seen);
+            }
+            catch (Exception e) { notes.Add("Could not check open command windows: " + e.GetType().Name); }
+            try
+            {
+                // Windows writes event 104 whenever a log is wiped. Only the log's name is kept.
+                EventLogQuery query = new EventLogQuery("System", PathType.LogName,
+                    "*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=104) and TimeCreated[timediff(@SystemTime) <= 1209600000]]]");
+                query.ReverseDirection = true;
+                using (EventLogReader reader = new EventLogReader(query))
+                    for (int i = 0; i < 20; i++)
+                        using (EventRecord record = reader.ReadEvent())
+                        {
+                            if (record == null) break;
+                            if (record.Properties.Count < 3 || !record.TimeCreated.HasValue) continue;
+                            Dictionary<string, object> d = new Dictionary<string, object>();
+                            d["where"] = "Windows event log";
+                            d["cleared"] = Convert.ToString(record.Properties[2].Value);
+                            d["time"] = Millis(record.TimeCreated.Value.ToUniversalTime());
+                            result.Add(d);
+                        }
+            }
+            catch (Exception e) { notes.Add("Could not check for wiped logs: " + e.GetType().Name); }
+            return result;
+        }
+
+        void CommandLine(string where, string line, List<Regex> rules, Regex cheat, List<object> result, Dictionary<string, bool> seen)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            if (line.Length > 2000) line = line.Substring(0, 2000);
+            foreach (Regex rule in rules)
+                if (rule.IsMatch(line)) Found(where, "rule", rule.ToString(), result, seen);
+            foreach (string domain in Domains)
+                if (Regex.IsMatch(line, "(?<![a-z0-9-])" + Regex.Escape(domain) + "(?![a-z0-9.-])", RegexOptions.IgnoreCase))
+                    Found(where, "site", domain, result, seen);
+            if (cheat != null)
+                foreach (string word in line.Split(new char[] { ' ', '\t', '"', '\'', '\\', '/', '=', ';', '(', ')', ',', '|' }, StringSplitOptions.RemoveEmptyEntries))
+                    if (word.Length >= 4 && word.Length <= 100 && cheat.IsMatch(word) && !Array.Exists(Domains, d => word.IndexOf(d, StringComparison.OrdinalIgnoreCase) >= 0)) Found(where, "name", Redact(word), result, seen);
+        }
+
+        static void Found(string where, string kind, string value, List<object> result, Dictionary<string, bool> seen)
+        {
+            string key = where + "|" + kind + "|" + value;
+            if (result.Count >= 60 || seen.ContainsKey(key)) return;
+            seen[key] = true;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["where"] = where;
+            d[kind] = value;
+            result.Add(d);
         }
 
         // ---- running game ----

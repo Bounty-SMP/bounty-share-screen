@@ -998,7 +998,13 @@ namespace BountyLens
                     int pid = Convert.ToInt32(o["ProcessId"]);
 
                     Match dir = Regex.Match(cmd, "--gameDir\\s+(?:\"([^\"]+)\"|(\\S+))");
-                    if (dir.Success) gameDirs.Add(dir.Groups[1].Success ? dir.Groups[1].Value : dir.Groups[2].Value);
+                    string gameDir = "";
+                    if (dir.Success)
+                    {
+                        gameDir = dir.Groups[1].Success ? dir.Groups[1].Value : dir.Groups[2].Value;
+                        try { if (Path.IsPathRooted(gameDir)) gameDir = Path.GetFullPath(gameDir); } catch (Exception) { }
+                        gameDirs.Add(gameDir);
+                    }
 
                     // Only the agent paths leave the PC. The full command line holds the session token.
                     List<string> agents = new List<string>();
@@ -1022,6 +1028,7 @@ namespace BountyLens
                     try { using (Process p = Process.GetProcessById(pid)) d["started"] = Millis(p.StartTime.ToUniversalTime()); }
                     catch (Exception e) { gaps.Add("Could not read when the game started: " + e.GetType().Name); }
                     d["pid"] = pid;
+                    d["gameDir"] = Redact(gameDir); // tells mods in the open game apart from other installs
                     d["agents"] = agents;
                     d["modules"] = modules;
                     d["gone"] = Gone(pid);

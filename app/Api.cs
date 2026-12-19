@@ -20,6 +20,11 @@ namespace BountyLens
     {
         static Dictionary<string, object> Post(string path, object body, string token)
         {
+            return Post(path, body, token, true);
+        }
+
+        static Dictionary<string, object> Post(string path, object body, string token, bool preferIPv4)
+        {
             Uri uri = new Uri(Config.Server + path);
             // Plain http is only allowed to this same PC, for testing.
             if (uri.Scheme != "https" && !uri.IsLoopback) throw new Exception("This build points to an insecure server.");
@@ -32,6 +37,13 @@ namespace BountyLens
             req.UserAgent = "BountyShareScreen/1.0";
             req.Timeout = 30000;
             req.AllowAutoRedirect = false;
+            // Skipping an IPv6 address makes .NET try the next one.
+            req.ServicePoint.BindIPEndPointDelegate = !preferIPv4 ? (BindIPEndPoint)null : delegate(ServicePoint point, IPEndPoint remote, int tries)
+            {
+                if (remote.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && !IPAddress.IsLoopback(remote.Address))
+                    throw new InvalidOperationException("IPv4 first");
+                return null;
+            };
             if (token != null) req.Headers["x-scan-token"] = token;
             byte[] data = Encoding.UTF8.GetBytes(json.Serialize(body));
             if (data.Length > 8192) // lists of file names shrink to about a tenth
@@ -52,6 +64,9 @@ namespace BountyLens
             }
             catch (WebException e)
             {
+                // an IPv6-only connection: send it the normal way (nothing reached the server yet)
+                if (preferIPv4 && (e.Status == WebExceptionStatus.ConnectFailure || e.Status == WebExceptionStatus.UnknownError))
+                    return Post(path, body, token, false);
                 HttpWebResponse res = e.Response as HttpWebResponse;
                 if (res != null)
                     using (StreamReader r = new StreamReader(res.GetResponseStream()))

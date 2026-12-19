@@ -8,8 +8,10 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace BountyLens
 {
@@ -77,7 +79,7 @@ namespace BountyLens
         <Border Background='#151518' BorderBrush='#27272C' BorderThickness='1' CornerRadius='12' Padding='16,14' Margin='0,0,0,14'>
           <StackPanel>
         <TextBlock Text='It checks' FontWeight='SemiBold'/>
-        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, names of .exe and .jar files that were run, opened, downloaded or deleted, and your PowerShell history for cheat names and log-wiping commands (the commands themselves are not sent), cheat-named files in your Desktop, Documents and temp folders, startup programs, cheat drivers, running macro scripts and whether this is a virtual machine.'/>
+        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, names of .exe and .jar files that were run, opened, downloaded or deleted, and your PowerShell history for cheat names and log-wiping commands (the commands themselves are not sent), cheat-named files in your Desktop, Documents and temp folders, startup programs, cheat drivers, running macro scripts, whether this is a virtual machine, and whether you send this from the same internet connection you play on.'/>
         <TextBlock Text='It never touches' FontWeight='SemiBold'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,0' Text='Passwords, browser history, personal files, messages or your screen.'/>
           </StackPanel>
@@ -87,18 +89,30 @@ namespace BountyLens
     </DockPanel>
 
     <StackPanel x:Name='ScanPage' Grid.Row='1' VerticalAlignment='Center' Visibility='Collapsed'>
-      <Grid Width='190' Height='190' Margin='0,0,0,34'>
+      <Grid Width='214' Height='214' Margin='0,0,0,28'>
+        <Ellipse x:Name='Glow' Width='150' Height='150' Fill='#FF2D3D' Opacity='0.07'/>
+        <Ellipse x:Name='Sweep' Stroke='#FF2D3D' StrokeThickness='2' Opacity='0.55' StrokeDashArray='26 300' RenderTransformOrigin='0.5,0.5'>
+          <Ellipse.RenderTransform><RotateTransform/></Ellipse.RenderTransform>
+        </Ellipse>
+        <Grid Width='190' Height='190'>
         <Ellipse Stroke='#27272C' StrokeThickness='6'/>
         <Path x:Name='Ring' Stroke='#FF2D3D' StrokeThickness='6' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
         <TextBlock x:Name='Percent' Style='{StaticResource H}' FontSize='44' HorizontalAlignment='Center' VerticalAlignment='Center' Text='0%'/>
+        </Grid>
       </Grid>
-      <TextBlock x:Name='Step' Style='{StaticResource Muted}' TextAlignment='Center' Text='Starting'/>
+      <TextBlock x:Name='Step' Style='{StaticResource Muted}' TextAlignment='Center' Foreground='#F6F4F4' FontSize='17' Text='Starting'/>
+      <TextBlock x:Name='Eta' Style='{StaticResource Muted}' TextAlignment='Center' Margin='0,4,0,0' Text='Estimating time'/>
       <TextBlock Style='{StaticResource Muted}' TextAlignment='Center' FontSize='13' Margin='0,8,0,0' Text='Keep Minecraft and this window open.'/>
     </StackPanel>
 
     <DockPanel x:Name='DonePage' Grid.Row='1' Margin='0,44,0,0' Visibility='Collapsed'>
       <Button x:Name='Close' DockPanel.Dock='Bottom' Content='Close'/>
       <StackPanel VerticalAlignment='Center'>
+        <Grid x:Name='Tick' Width='96' Height='96' Margin='0,0,0,26' RenderTransformOrigin='0.5,0.5'>
+          <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
+          <Ellipse x:Name='TickRing' Stroke='#3ECF8E' StrokeThickness='5'/>
+          <Path x:Name='TickMark' Data='M28,50 L42,64 L69,34' Stroke='#3ECF8E' StrokeThickness='7' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>
+        </Grid>
         <TextBlock x:Name='DoneTitle' Style='{StaticResource H}' TextAlignment='Center'/>
         <TextBlock x:Name='DoneText' Style='{StaticResource Muted}' TextAlignment='Center' Margin='0,10,0,0'/>
       </StackPanel>
@@ -110,10 +124,77 @@ namespace BountyLens
 
         static T Get<T>(Window w, string name) where T : class { return w.FindName(name) as T; }
 
+        // Windows has a setting that turns animations off; respect it.
+        static bool Moving(Window w) { return w.IsVisible && SystemParameters.ClientAreaAnimation; }
+
+        static DoubleAnimation Ease(double from, double to, int ms)
+        {
+            DoubleAnimation a = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(ms));
+            a.EasingFunction = new CubicEase();
+            return a;
+        }
+
         public static void Show(Window w, string page)
         {
             foreach (string p in new string[] { "PinPage", "ConsentPage", "ScanPage", "DonePage" })
-                Get<FrameworkElement>(w, p).Visibility = p == page ? Visibility.Visible : Visibility.Collapsed;
+            {
+                FrameworkElement e = Get<FrameworkElement>(w, p);
+                e.Visibility = p == page ? Visibility.Visible : Visibility.Collapsed;
+                if (p != page || !Moving(w)) continue;
+                TranslateTransform slide = new TranslateTransform();
+                e.RenderTransform = slide;
+                slide.BeginAnimation(TranslateTransform.YProperty, Ease(18, 0, 320));
+                e.BeginAnimation(UIElement.OpacityProperty, Ease(0, 1, 260));
+            }
+        }
+
+        // Rough seconds each part of a scan takes, keyed by the progress value that starts it.
+        static readonly double[] Starts = { 0.01, 0.05, 0.45, 0.75, 0.88, 0.96 };
+        static readonly double[] Seconds = { 2, 18, 12, 8, 6, 4 };
+
+        // What to tell the player, from the part being checked and how long it has been running.
+        public static string TimeLeft(double value, double inStep)
+        {
+            int i = 0;
+            while (i + 1 < Starts.Length && value >= Starts[i + 1] - 0.001) i++;
+            if (inStep > Seconds[i] * 2) return "Still working, there is a lot to check on this PC";
+            double left = Math.Max(1, Seconds[i] - inStep);
+            for (int n = i + 1; n < Seconds.Length; n++) left += Seconds[n];
+            if (left > 50) return "About a minute left";
+            if (left < 8) return "Almost done";
+            return "About " + (int)(Math.Ceiling(left / 5) * 5) + " seconds left";
+        }
+
+        // Moves the ring smoothly between the real progress points, so it never looks stuck.
+        static DispatcherTimer Animate(Window w, Func<double> reached, Func<string> step)
+        {
+            double shown = 0.01, last = 0;
+            Stopwatch inStep = Stopwatch.StartNew();
+            DispatcherTimer timer = new DispatcherTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(40);
+            timer.Tick += delegate
+            {
+                double value = reached();
+                if (value != last) { last = value; inStep.Restart(); }
+                int i = 0;
+                while (i + 1 < Starts.Length && value >= Starts[i + 1] - 0.001) i++;
+                double ceiling = i + 1 < Starts.Length ? Starts[i + 1] - 0.02 : 0.99;
+                shown += shown < value ? (value - shown) * 0.12 : Math.Max(0, ceiling - shown) * 0.04 / Seconds[i];
+                SetProgress(w, step(), shown);
+                Get<TextBlock>(w, "Eta").Text = TimeLeft(value, inStep.Elapsed.TotalSeconds);
+            };
+            if (Moving(w))
+            {
+                DoubleAnimation turn = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.8));
+                turn.RepeatBehavior = RepeatBehavior.Forever;
+                Get<Ellipse>(w, "Sweep").RenderTransform.BeginAnimation(RotateTransform.AngleProperty, turn);
+                DoubleAnimation pulse = new DoubleAnimation(0.03, 0.13, TimeSpan.FromSeconds(1.1));
+                pulse.AutoReverse = true;
+                pulse.RepeatBehavior = RepeatBehavior.Forever;
+                Get<Ellipse>(w, "Glow").BeginAnimation(UIElement.OpacityProperty, pulse);
+            }
+            timer.Start();
+            return timer;
         }
 
         public static void SetProgress(Window w, string step, double value)
@@ -134,7 +215,17 @@ namespace BountyLens
         {
             Get<TextBlock>(w, "DoneTitle").Text = title;
             Get<TextBlock>(w, "DoneText").Text = text;
+            bool good = title != "Scan failed";
+            Get<FrameworkElement>(w, "Tick").Visibility = good ? Visibility.Visible : Visibility.Collapsed;
             Show(w, "DonePage");
+            if (good && Moving(w))
+            {
+                DoubleAnimation pop = Ease(0.4, 1, 450);
+                pop.EasingFunction = new BackEase();
+                ScaleTransform size = (ScaleTransform)Get<FrameworkElement>(w, "Tick").RenderTransform;
+                size.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+                size.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+            }
         }
 
         // The PIN inside pasted text such as "... type the PIN ABCD2345." or "PIN: abcd2345".
@@ -143,6 +234,13 @@ namespace BountyLens
             if (string.IsNullOrEmpty(text) || text.Length > 2000) return null;
             Match m = Regex.Match(text, "\\bPIN\\b[\\s:]*([A-Za-z0-9]{8})\\b", RegexOptions.IgnoreCase);
             if (!m.Success) m = Regex.Match(text, "^\\s*([A-Za-z0-9]{8})\\s*$");
+            return m.Success ? m.Groups[1].Value.ToUpperInvariant() : null;
+        }
+
+        // The download link puts the PIN in the file's name; browsers may add " (1)" to it.
+        public static string PinFromFile(string path)
+        {
+            Match m = Regex.Match(path ?? "", "-([A-HJKMNP-Z2-9]{8})(?:\\s*\\(\\d+\\))?\\.exe$", RegexOptions.IgnoreCase);
             return m.Success ? m.Groups[1].Value.ToUpperInvariant() : null;
         }
 
@@ -193,7 +291,8 @@ namespace BountyLens
             };
             next.Click += delegate { submit(); };
             // A full PIN continues by itself; nothing is scanned until Agree.
-            pin.TextChanged += delegate { if (pin.Text.Trim().Length == 8) submit(); };
+            bool filling = false;
+            pin.TextChanged += delegate { if (!filling && pin.Text.Trim().Length == 8) submit(); };
             pin.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) submit(); };
             DataObject.AddPastingHandler(pin, delegate(object s, DataObjectPastingEventArgs e)
             {
@@ -215,6 +314,9 @@ namespace BountyLens
             {
                 Show(w, "ScanPage");
                 SetProgress(w, "Starting", 0.01);
+                double reached = 0.01;
+                string doing = "Starting";
+                DispatcherTimer moving = Animate(w, delegate { return reached; }, delegate { return doing; });
                 BackgroundWorker job = new BackgroundWorker();
                 job.WorkerReportsProgress = true;
                 job.DoWork += delegate
@@ -231,16 +333,28 @@ namespace BountyLens
                     result["consent"] = true; // only reachable through "Agree and scan"
                     Api.Report(claim, result);
                 };
-                job.ProgressChanged += delegate(object s, ProgressChangedEventArgs e) { SetProgress(w, (string)e.UserState, e.ProgressPercentage / 100.0); };
+                job.ProgressChanged += delegate(object s, ProgressChangedEventArgs e) { reached = e.ProgressPercentage / 100.0; doing = (string)e.UserState; };
                 job.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)
                 {
+                    moving.Stop();
                     if (e.Error != null) Done(w, "Scan failed", e.Error.Message + " Tell the staff member.");
                     else Done(w, "Sent to staff", "You can close this and delete the file. Nothing was installed.");
                 };
                 job.RunWorkerAsync();
             };
 
-            w.Loaded += delegate { pin.Focus(); };
+            w.Loaded += delegate
+            {
+                pin.Focus();
+                // Filled in only: the PIN is used when the player presses Continue (or Enter).
+                string carried;
+                using (Process self = Process.GetCurrentProcess()) carried = PinFromFile(self.MainModule.FileName);
+                if (carried == null) return;
+                filling = true;
+                pin.Text = carried;
+                filling = false;
+                next.Focus();
+            };
             return w;
         }
     }

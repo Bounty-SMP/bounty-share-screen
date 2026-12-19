@@ -1028,7 +1028,7 @@ namespace BountyLens
                     d["memoryHits"] = ScanMemory(pid, needles);
                     d["unsigned"] = Unsigned(modules, pid);
                     d["injected"] = Injection(pid);
-                    d["attached"] = Attached(pid);
+                    d["hooks"] = Hooks(pid);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
                     d["extraMods"] = LaunchJars(cmd);
                     result.Add(d);
@@ -1143,35 +1143,6 @@ namespace BountyLens
         }
 
         // ---- injection ----
-        [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr thread, out IntPtr text);
-        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
-
-        // Java starts a thread with this name only once another program has connected to the running game.
-        bool Attached(int pid)
-        {
-            try
-            {
-                using (Process p = Process.GetProcessById(pid))
-                    foreach (ProcessThread t in p.Threads)
-                    {
-                        IntPtr th = OpenThread(0x0040, false, t.Id);
-                        if (th == IntPtr.Zero) continue;
-                        IntPtr text = IntPtr.Zero;
-                        bool found = false;
-                        if (GetThreadDescription(th, out text) >= 0 && text != IntPtr.Zero)
-                        {
-                            found = Marshal.PtrToStringUni(text) == "Attach Listener";
-                            LocalFree(text);
-                        }
-                        CloseHandle(th);
-                        if (found) return true;
-                    }
-            }
-            catch (Exception e) { notes.Add("Could not read the game's thread names: " + e.GetType().Name); }
-            return false;
-        }
-
-
         [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, int id);
         [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr thread, int infoClass, out IntPtr info, int length, IntPtr returned);
         [DllImport("wintrust.dll", CharSet = CharSet.Unicode)] static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref TrustData data);
@@ -1240,6 +1211,219 @@ namespace BountyLens
             return gone;
         }
 
+        // ---- changed code in the running game ----
+        // Compares the code of a few libraries in memory with their files on disk. A hook shows up as a difference.
+        static readonly string[] Compared = { "jvm.dll", "java.dll", "lwjgl.dll", "lwjgl_opengl.dll", "glfw.dll", "opengl32.dll", "gdi32.dll", "gdi32full.dll", "user32.dll", "win32u.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "ws2_32.dll" };
+
+        sealed class Span { public long Start, End; public string Path; }
+
+        List<object> Hooks(int pid)
+        {
+            List<object> result = new List<object>();
+            IntPtr h = OpenProcess(0x0400 | 0x0010, false, pid);
+            if (h == IntPtr.Zero) { gaps.Add("Could not compare the game's code."); return result; }
+            try
+            {
+                List<Span> loaded = new List<Span>();
+                using (Process p = Process.GetProcessById(pid))
+                    foreach (ProcessModule m in p.Modules)
+                    {
+                        Span s = new Span();
+                        s.Start = m.BaseAddress.ToInt64(); s.End = s.Start + m.ModuleMemorySize; s.Path = m.FileName;
+                        loaded.Add(s);
+                    }
+                foreach (Span m in loaded)
+                {
+                    string name = Path.GetFileName(m.Path).ToLowerInvariant();
+                    if (Array.IndexOf(Compared, name) < 0 || !File.Exists(m.Path)) continue;
+                    try { Compare(h, m, name, loaded, result); }
+                    catch (Exception e) { gaps.Add("Could not compare " + name + ": " + e.GetType().Name); }
+                }
+            }
+            catch (Exception e) { gaps.Add("Could not compare the game's code: " + e.GetType().Name); }
+            finally { CloseHandle(h); }
+            return result;
+        }
+
+        void Compare(IntPtr h, Span m, string name, List<Span> loaded, List<object> result)
+        {
+            byte[] f;
+            using (FileStream s = new FileStream(m.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (s.Length > 64 * 1024 * 1024) return;
+                f = new byte[s.Length];
+                int got = 0, n;
+                while (got < f.Length && (n = s.Read(f, got, f.Length - got)) > 0) got += n;
+            }
+            int pe = BitConverter.ToInt32(f, 0x3C), count = BitConverter.ToUInt16(f, pe + 6), opt = pe + 24;
+            if (BitConverter.ToUInt16(f, opt) != 0x20B) return; // 64-bit only
+            int table = opt + BitConverter.ToUInt16(f, pe + 20);
+
+            // The game may still hold an older copy after an update replaced the file: then nothing can be compared.
+            byte[] head = new byte[4096];
+            IntPtr read;
+            if (!ReadProcessMemory(h, new IntPtr(m.Start), head, new IntPtr(head.Length), out read)) return;
+            if (pe + 12 > head.Length || BitConverter.ToInt32(head, pe + 8) != BitConverter.ToInt32(f, pe + 8))
+            {
+                notes.Add(name + " in the game is a different version than its file, so it was not compared.");
+                return;
+            }
+
+            // Places Windows itself rewrites when it loads the file.
+            Dictionary<int, bool> moved = new Dictionary<int, bool>();
+            int reloc = Offset(f, table, count, BitConverter.ToInt32(f, opt + 112 + 5 * 8)), relocEnd = reloc + BitConverter.ToInt32(f, opt + 112 + 5 * 8 + 4);
+            while (reloc > 0 && reloc + 8 <= relocEnd && reloc + 8 <= f.Length)
+            {
+                int page = BitConverter.ToInt32(f, reloc), block = BitConverter.ToInt32(f, reloc + 4);
+                if (block < 8) break;
+                for (int i = reloc + 8; i + 2 <= reloc + block && i + 2 <= f.Length; i += 2)
+                {
+                    int entry = BitConverter.ToUInt16(f, i);
+                    if (entry >> 12 == 10) for (int k = 0; k < 8; k++) moved[page + (entry & 0xFFF) + k] = true;
+                }
+                reloc += block;
+            }
+
+            SortedList<int, string> exports = null;
+            int reported = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int section = table + i * 40;
+                if ((BitConverter.ToUInt32(f, section + 36) & 0x20000000) == 0) continue; // not code
+                if (Encoding.ASCII.GetString(f, section, 5) == "fothk") continue; // Windows 11 fills this one in itself
+                int rva = BitConverter.ToInt32(f, section + 12), raw = BitConverter.ToInt32(f, section + 20);
+                int size = Math.Min(BitConverter.ToInt32(f, section + 8), BitConverter.ToInt32(f, section + 16));
+                if (size <= 0 || raw + size > f.Length) continue;
+                byte[] live = new byte[size];
+                if (!ReadProcessMemory(h, new IntPtr(m.Start + rva), live, new IntPtr(size), out read) || read.ToInt64() != size) { gaps.Add("Could not read all of " + name + "."); continue; }
+                for (int at = 0; at < size; at++)
+                {
+                    if (live[at] == f[raw + at] || moved.ContainsKey(rva + at)) continue;
+                    if (++reported > 12) return;
+                    if (exports == null) exports = Exports(f, table, count, opt);
+                    // The jump may start a byte or two earlier, where old and new code happen to be equal.
+                    string to = "";
+                    for (int back = 0; back < 3 && to == "" && back <= at; back++) to = Target(h, m.Start + rva + at - back, loaded);
+                    Dictionary<string, object> d = new Dictionary<string, object>();
+                    d["dll"] = name;
+                    d["at"] = Near(exports, rva + at);
+                    d["to"] = to;
+                    result.Add(d);
+                    int same = 0; // one hook is one finding
+                    while (at + 1 < size && same < 16) { at++; same = live[at] == f[raw + at] ? same + 1 : 0; }
+                }
+            }
+        }
+
+        static int Offset(byte[] f, int table, int count, int rva)
+        {
+            if (rva <= 0) return 0;
+            for (int i = 0; i < count; i++)
+            {
+                int s = table + i * 40, start = BitConverter.ToInt32(f, s + 12), size = BitConverter.ToInt32(f, s + 16);
+                if (rva >= start && rva < start + size) return rva - start + BitConverter.ToInt32(f, s + 20);
+            }
+            return 0;
+        }
+
+        static SortedList<int, string> Exports(byte[] f, int table, int count, int opt)
+        {
+            SortedList<int, string> result = new SortedList<int, string>();
+            int e = Offset(f, table, count, BitConverter.ToInt32(f, opt + 112));
+            if (e == 0) return result;
+            int n = BitConverter.ToInt32(f, e + 24), functions = Offset(f, table, count, BitConverter.ToInt32(f, e + 28));
+            int names = Offset(f, table, count, BitConverter.ToInt32(f, e + 32)), order = Offset(f, table, count, BitConverter.ToInt32(f, e + 36));
+            for (int i = 0; i < n && i < 20000; i++)
+            {
+                int text = Offset(f, table, count, BitConverter.ToInt32(f, names + i * 4)), end = text;
+                while (end < f.Length && f[end] != 0 && end - text < 100) end++;
+                result[BitConverter.ToInt32(f, functions + BitConverter.ToUInt16(f, order + i * 2) * 4)] = Encoding.ASCII.GetString(f, text, end - text);
+            }
+            return result;
+        }
+
+        static string Near(SortedList<int, string> exports, int rva)
+        {
+            int best = -1;
+            foreach (int start in exports.Keys) { if (start > rva) break; best = start; }
+            return best >= 0 && rva - best < 64 ? exports[best] : "+0x" + rva.ToString("x");
+        }
+
+        // Follows the jump a hook makes. Returns the library it ends in, "hidden" for memory no file belongs to, or "" when it is not a jump.
+        string Target(IntPtr h, long at, List<Span> loaded)
+        {
+            byte[] b = new byte[16];
+            IntPtr read;
+            for (int hop = 0; hop < 5; hop++)
+            {
+                if (!ReadProcessMemory(h, new IntPtr(at), b, new IntPtr(b.Length), out read)) return "";
+                long next;
+                if (b[0] == 0xE9) next = at + 5 + BitConverter.ToInt32(b, 1);
+                else if (b[0] == 0xEB) next = at + 2 + (sbyte)b[1];
+                else if (b[0] == 0xFF && b[1] == 0x25)
+                {
+                    byte[] slot = new byte[8];
+                    if (!ReadProcessMemory(h, new IntPtr(at + 6 + BitConverter.ToInt32(b, 2)), slot, new IntPtr(8), out read)) return "";
+                    next = BitConverter.ToInt64(slot, 0);
+                }
+                else if ((b[0] == 0x48 || b[0] == 0x49) && b[1] >= 0xB8 && b[1] <= 0xBF) next = BitConverter.ToInt64(b, 2);
+                else
+                {
+                    MBI info;
+                    // Only runnable memory counts as hidden code; anything else was not a real jump.
+                    return hop > 0 && VirtualQueryEx(h, new IntPtr(at), out info, new IntPtr(Marshal.SizeOf(typeof(MBI)))) != IntPtr.Zero
+                        && info.State == 0x1000 && info.Type != 0x1000000 && (info.Protect & 0xF0) != 0 ? "hidden" : "";
+                }
+                foreach (Span s in loaded) if (next >= s.Start && next < s.End && !(at >= s.Start && at < s.End)) return Redact(s.Path);
+                at = next;
+            }
+            return "";
+        }
+
+        // Runnable memory that belongs to no file is normal for Java, but Java's never holds the text of a compiled program.
+        static readonly string[] ProgramText = { "JNI_GetCreatedJavaVMs", "This program cannot be run in DOS mode", "api-ms-win-crt-", ".?AV" };
+
+        void HiddenPrograms(IntPtr h, List<string> found)
+        {
+            Dictionary<long, List<MBI>> areas = new Dictionary<long, List<MBI>>();
+            Dictionary<long, bool> runnable = new Dictionary<long, bool>();
+            IntPtr size = new IntPtr(Marshal.SizeOf(typeof(MBI)));
+            long address = 0;
+            MBI info;
+            while (VirtualQueryEx(h, new IntPtr(address), out info, size) != IntPtr.Zero)
+            {
+                long start = info.BaseAddress.ToInt64(), length = info.RegionSize.ToInt64(), owner = info.AllocationBase.ToInt64();
+                if (info.State == 0x1000 && info.Type != 0x1000000 && (info.Protect & 0x101) == 0)
+                {
+                    if (!areas.ContainsKey(owner)) areas[owner] = new List<MBI>();
+                    areas[owner].Add(info);
+                    if ((info.Protect & 0xF0) != 0) runnable[owner] = true;
+                }
+                if (length <= 0 || start + length <= address) break;
+                address = start + length;
+            }
+            byte[] buffer = new byte[1024 * 1024];
+            Encoding plain = Encoding.GetEncoding(28591);
+            long total = 0;
+            foreach (long owner in runnable.Keys)
+            {
+                List<string> seen = new List<string>();
+                long mine = 0;
+                foreach (MBI part in areas[owner])
+                    for (long off = 0; off < part.RegionSize.ToInt64() && mine < 64L << 20 && total < 512L << 20; off += buffer.Length - 64)
+                    {
+                        int want = (int)Math.Min(buffer.Length, part.RegionSize.ToInt64() - off);
+                        mine += want; total += want;
+                        IntPtr read;
+                        if (!ReadProcessMemory(h, new IntPtr(part.BaseAddress.ToInt64() + off), buffer, new IntPtr(want), out read)) continue;
+                        string text = plain.GetString(buffer, 0, (int)read.ToInt64());
+                        foreach (string mark in ProgramText)
+                            if (!seen.Contains(mark) && text.IndexOf(mark, StringComparison.Ordinal) >= 0) seen.Add(mark);
+                    }
+                if (seen.Count > 0 && found.Count < 20) found.Add("Hidden program at 0x" + owner.ToString("x") + " (" + string.Join(", ", seen.ToArray()) + ")");
+            }
+        }
+
         List<string> Injection(int pid)
         {
             List<string> found = new List<string>();
@@ -1268,6 +1452,7 @@ namespace BountyLens
                     if (length <= 0 || start + length <= address) break;
                     address = start + length;
                 }
+                HiddenPrograms(h, found);
                 using (Process p = Process.GetProcessById(pid))
                 {
                     int rogue = 0;

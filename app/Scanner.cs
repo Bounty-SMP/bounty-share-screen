@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -101,6 +102,7 @@ namespace BountyLens
             result["macros"] = includeSystem ? Macros() : new List<string>();
             result["usb"] = includeSystem ? Usb() : new List<string>();
             result["lookups"] = includeSystem ? Lookups() : new List<string>();
+            result["redirects"] = includeSystem ? Redirects() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
             result["notes"] = notes;
             result["gaps"] = gaps;
@@ -277,6 +279,27 @@ namespace BountyLens
             }
             catch (InvalidDataException) { notes.Add("Not a readable jar: " + Redact(file)); }
 
+            // Traces of hidden clients: class names built from Greek or Cyrillic lookalike letters, and Prestige's own names.
+            int lookalike = 0;
+            List<string> marks = new List<string>();
+            try
+            {
+                using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+                    foreach (ZipArchiveEntry e in zip.Entries)
+                    {
+                        if (e.FullName.EndsWith(".class"))
+                        {
+                            if (Regex.IsMatch(e.Name, "[\\p{IsGreek}\\p{IsCyrillic}]")) lookalike++;
+                            if (e.Name == "CaTrust.class" && !marks.Contains("catrust")) marks.Add("catrust");
+                        }
+                        else if (e.Length < 200000 && Regex.IsMatch(e.Name, "\\.(json|toml|txt|properties|MF|cfg|pem|crt)$") && !marks.Contains("prestige"))
+                            using (StreamReader r = new StreamReader(e.Open()))
+                                if (r.ReadToEnd().IndexOf("prestigeclient", StringComparison.OrdinalIgnoreCase) >= 0) marks.Add("prestige");
+                    }
+            }
+            catch (InvalidDataException) { } // already noted above
+
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["path"] = Redact(file);
             d["sha1"] = sha1;
@@ -284,6 +307,8 @@ namespace BountyLens
             d["packages"] = new List<string>(packages.Keys);
             d["modules"] = new List<string>(modules.Keys);
             d["classes"] = names[0];
+            d["lookalike"] = lookalike;
+            d["marks"] = marks;
             d["scrambled"] = names[0] == 0 ? 0 : (double)names[1] / names[0];
             return d;
         }
@@ -921,6 +946,45 @@ namespace BountyLens
             return result;
         }
 
+        // Prestige's loader points its licence server at this PC and installs its own trusted certificate, which stays behind.
+        List<string> Redirects()
+        {
+            List<string> result = new List<string>();
+            try
+            {
+                string hosts = Path.Combine(Environment.SystemDirectory, "drivers\\etc\\hosts");
+                if (File.Exists(hosts))
+                    foreach (string raw in File.ReadAllLines(hosts))
+                    {
+                        string[] parts = raw.Split('#')[0].Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        for (int i = 1; i < parts.Length; i++)
+                        {
+                            string domain = Domains == null ? null : CheatDomain(parts[i]);
+                            if (domain != null && !result.Contains("hosts:" + domain)) result.Add("hosts:" + domain);
+                        }
+                    }
+            }
+            catch (Exception e) { gaps.Add("Could not check the hosts file: " + e.GetType().Name); }
+            foreach (StoreLocation where in new StoreLocation[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+            {
+                try
+                {
+                    X509Store store = new X509Store(StoreName.Root, where);
+                    store.Open(OpenFlags.ReadOnly);
+                    foreach (X509Certificate2 c in store.Certificates)
+                    {
+                        // Only these two names are looked for; no other certificate is reported.
+                        string name = c.Subject.IndexOf("mitmproxy", StringComparison.OrdinalIgnoreCase) >= 0 ? "mitmproxy"
+                            : c.Subject.IndexOf("prestigeclient", StringComparison.OrdinalIgnoreCase) >= 0 ? "prestige" : null;
+                        if (name != null && !result.Contains("cert:" + name)) result.Add("cert:" + name);
+                    }
+                    store.Close();
+                }
+                catch (Exception e) { gaps.Add("Could not check trusted certificates: " + e.GetType().Name); }
+            }
+            return result;
+        }
+
         List<object> Processes(string[] needles, List<string> gameDirs)
         {
             List<object> result = new List<object>();
@@ -964,6 +1028,7 @@ namespace BountyLens
                     d["memoryHits"] = ScanMemory(pid, needles);
                     d["unsigned"] = Unsigned(modules, pid);
                     d["injected"] = Injection(pid);
+                    d["attached"] = Attached(pid);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
                     d["extraMods"] = LaunchJars(cmd);
                     result.Add(d);
@@ -1078,6 +1143,34 @@ namespace BountyLens
         }
 
         // ---- injection ----
+        [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr thread, out IntPtr text);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+
+        // Java starts a thread with this name only once another program has connected to the running game.
+        bool Attached(int pid)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                    foreach (ProcessThread t in p.Threads)
+                    {
+                        IntPtr th = OpenThread(0x0040, false, t.Id);
+                        if (th == IntPtr.Zero) continue;
+                        IntPtr text = IntPtr.Zero;
+                        bool found = false;
+                        if (GetThreadDescription(th, out text) >= 0 && text != IntPtr.Zero)
+                        {
+                            found = Marshal.PtrToStringUni(text) == "Attach Listener";
+                            LocalFree(text);
+                        }
+                        CloseHandle(th);
+                        if (found) return true;
+                    }
+            }
+            catch (Exception e) { notes.Add("Could not read the game's thread names: " + e.GetType().Name); }
+            return false;
+        }
+
 
         [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, int id);
         [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr thread, int infoClass, out IntPtr info, int length, IntPtr returned);

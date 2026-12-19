@@ -17,8 +17,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("$Brand")]
 [assembly: AssemblyCompany("$Community")]
 [assembly: AssemblyDescription("$Community screenshare check. Runs only with a staff PIN and your consent.")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
 namespace BountyLens { static class Config { public const string Server = "$($Server.TrimEnd('/'))", Brand = "$Brand", Community = "$Community"; } }
 "@ | Out-File -Encoding utf8 $config
 $refs = 'System.dll', 'System.Core.dll', 'System.Management.dll', 'System.ServiceProcess.dll', 'System.Web.Extensions.dll', 'System.IO.Compression.dll',

@@ -13,6 +13,7 @@ namespace BountyLens
     {
         public string Token, Staff, Player;
         public string[] Needles, Programs, Domains, Folders, Names, Commands;
+        public string Modules;
     }
 
     public static class Api
@@ -85,6 +86,7 @@ namespace BountyLens
             c.Folders = Strings(r, "folders");
             c.Names = Strings(r, "names");
             c.Commands = Strings(r, "commands");
+            c.Modules = string.Join("|", Strings(r, "modules"));
             return c;
         }
 

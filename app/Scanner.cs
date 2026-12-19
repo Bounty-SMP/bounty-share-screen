@@ -29,6 +29,7 @@ namespace BountyLens
 
         static long Millis(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
         public Action<string, double> Progress = delegate { };
+        public string Modules = "";   // class names that only cheat features use
         public string[] ProgramPatterns = new string[0];
         public string[] Domains = new string[0]; // cheat sites; only matches are ever reported
         public string[] Folders = new string[0]; // cheat settings folders to look for
@@ -92,6 +93,7 @@ namespace BountyLens
             result["folders"] = CheatFolders(gameDirs);
             result["leftovers"] = Leftovers(gameDirs, includeSystem);
             result["powershell"] = PowerShell(includeSystem);
+            OtherDrives = includeSystem;
             result["files"] = Elsewhere();
             result["vm"] = includeSystem ? VirtualMachine() : "";
             result["macros"] = includeSystem ? Macros() : new List<string>();
@@ -174,12 +176,14 @@ namespace BountyLens
             int[] names = new int[2]; // classes, classes with scrambled one or two letter names
             List<string> ids = new List<string>();
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
+            Dictionary<string, bool> modules = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            Regex wanted = Modules.Length == 0 ? null : new Regex(Modules, RegexOptions.IgnoreCase);
             try
             {
                 using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
                 {
-                    ReadEntries(zip, ids, packages, 0);
+                    ReadEntries(zip, ids, packages, 0, wanted, modules);
                     foreach (ZipArchiveEntry e in zip.Entries)
                         if (e.FullName.EndsWith(".class"))
                         {
@@ -196,17 +200,23 @@ namespace BountyLens
             d["sha1"] = sha1;
             d["ids"] = ids;
             d["packages"] = new List<string>(packages.Keys);
+            d["modules"] = new List<string>(modules.Keys);
             d["classes"] = names[0];
             d["scrambled"] = names[0] == 0 ? 0 : (double)names[1] / names[0];
             return d;
         }
 
-        static void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level)
+        static void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules)
         {
             foreach (ZipArchiveEntry e in zip.Entries)
             {
                 if (e.FullName.EndsWith(".class"))
                 {
+                    if (wanted != null && modules.Count < 40 && e.Name.Length > 6)
+                    {
+                        string simple = e.Name.Substring(0, e.Name.Length - 6).Split('$')[0];
+                        if (wanted.IsMatch(simple)) modules[simple] = true;
+                    }
                     string[] parts = e.FullName.Split('/');
                     int depth = Math.Min(parts.Length - 1, 3);
                     if (depth > 0 && packages.Count < 3000) packages[string.Join("/", parts, 0, depth)] = true;
@@ -217,7 +227,7 @@ namespace BountyLens
                     {
                         using (Stream inner = e.Open()) inner.CopyTo(copy);
                         copy.Position = 0;
-                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1);
+                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules);
                     }
                 }
                 else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)
@@ -359,6 +369,18 @@ namespace BountyLens
                     foreach (string pattern in ProgramPatterns)
                         if (Regex.IsMatch(p.ProcessName, pattern, RegexOptions.IgnoreCase)) { found[p.ProcessName] = true; break; }
             }
+            try
+            {
+                foreach (System.ServiceProcess.ServiceController device in System.ServiceProcess.ServiceController.GetDevices())
+                    using (device)
+                    {
+                        if (device.Status != System.ServiceProcess.ServiceControllerStatus.Running) continue;
+                        string driver = "driver:" + device.ServiceName.ToLowerInvariant();
+                        foreach (string pattern in ProgramPatterns)
+                            if (Regex.IsMatch(driver, pattern, RegexOptions.IgnoreCase)) { found[driver] = true; break; }
+                    }
+            }
+            catch (Exception e) { notes.Add("Could not check drivers: " + e.GetType().Name); }
             return new List<string>(found.Keys);
         }
 
@@ -384,6 +406,8 @@ namespace BountyLens
         // ---- other places cheats get parked, virtual machines, macro scripts ----
 
         // Only files named like a known cheat are sent, from folders people drop downloads into.
+        public bool OtherDrives;
+
         List<string> Elsewhere()
         {
             List<string> result = new List<string>();
@@ -392,10 +416,15 @@ namespace BountyLens
             Stopwatch clock = Stopwatch.StartNew();
             int looked = 0;
             Stack<KeyValuePair<string, int>> folders = new Stack<KeyValuePair<string, int>>();
+            // other drives go on the stack first, so they are searched after the user's own folders
+            if (OtherDrives)
+                foreach (DriveInfo drive in DriveInfo.GetDrives())
+                    if (drive.DriveType == DriveType.Fixed && drive.IsReady && !profile.StartsWith(drive.Name, StringComparison.OrdinalIgnoreCase))
+                        folders.Push(new KeyValuePair<string, int>(drive.Name, 0));
             foreach (string root in new string[] { Path.Combine(profile, "Desktop"), Path.Combine(profile, "OneDrive\\Desktop"),
                 Path.Combine(profile, "Documents"), Path.Combine(localAppData, "Temp"), appData })
                 folders.Push(new KeyValuePair<string, int>(root, 0));
-            while (folders.Count > 0 && result.Count < 100 && looked < 40000 && clock.ElapsedMilliseconds < 4000)
+            while (folders.Count > 0 && result.Count < 100 && looked < 40000 && clock.ElapsedMilliseconds < 6000)
             {
                 KeyValuePair<string, int> folder = folders.Pop();
                 try
@@ -405,7 +434,7 @@ namespace BountyLens
                     {
                         if (++looked >= 40000) break;
                         string ext = Path.GetExtension(file).ToLowerInvariant();
-                        if ((ext == ".jar" || ext == ".exe" || ext == ".dll" || ext == ".zip" || ext == ".rar") && cheat.IsMatch(Path.GetFileName(file)) && result.Count < 100)
+                        if ((ext == ".jar" || ext == ".exe" || ext == ".dll" || ext == ".zip" || ext == ".rar" || ext == ".ahk") && cheat.IsMatch(Path.GetFileName(file)) && result.Count < 100)
                             result.Add(Redact(file));
                     }
                     if (folder.Value >= 3) continue;
@@ -589,6 +618,7 @@ namespace BountyLens
                 }
             }
             catch (Exception e) { notes.Add("Program history check failed: " + e.GetType().Name); }
+            if (includeSystem) Startup(result, seen);
             leftoverBytes = 30000000;
             string recent = Path.Combine(appData, "Microsoft\\Windows\\Recent");
             foreach (string list in new string[] { "AutomaticDestinations", "CustomDestinations" })
@@ -596,6 +626,27 @@ namespace BountyLens
             foreach (string root in GameRoots(gameDirs))
                 LeftoverFiles(root, "hs_err_pid*.log", "game crash report", result, seen);
             return result;
+        }
+
+        // Programs set to start with Windows; only ones named like a cheat are sent.
+        void Startup(List<object> result, Dictionary<string, bool> seen)
+        {
+            try
+            {
+                foreach (RegistryKey hive in new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine })
+                    foreach (string name in new string[] { "Run", "RunOnce" })
+                        using (RegistryKey key = hive.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\" + name))
+                            if (key != null)
+                                foreach (string value in key.GetValueNames())
+                                {
+                                    Match m = Regex.Match(Convert.ToString(key.GetValue(value)), "[^\\\\\"]+\\.(?:exe|jar|bat|cmd|ahk)", RegexOptions.IgnoreCase);
+                                    if (m.Success) Leftover("starts with Windows", m.Value, result, seen);
+                                }
+                string folder = Path.Combine(appData, "Microsoft\\Windows\\Start Menu\\Programs\\Startup");
+                if (Directory.Exists(folder))
+                    foreach (string file in Directory.GetFiles(folder)) Leftover("starts with Windows", Path.GetFileName(file).Replace(".lnk", ""), result, seen);
+            }
+            catch (Exception e) { notes.Add("Could not check startup programs: " + e.GetType().Name); }
         }
 
         long leftoverBytes;

@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -76,7 +77,7 @@ namespace BountyLens
         <Border Background='#151518' BorderBrush='#27272C' BorderThickness='1' CornerRadius='12' Padding='16,14' Margin='0,0,0,14'>
           <StackPanel>
         <TextBlock Text='It checks' FontWeight='SemiBold'/>
-        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, names of .exe and .jar files that were run, opened, downloaded or deleted, and your PowerShell history for cheat names and log-wiping commands (the commands themselves are not sent), cheat-named files in your Desktop, Documents and temp folders, running macro scripts and whether this is a virtual machine.'/>
+        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, names of .exe and .jar files that were run, opened, downloaded or deleted, and your PowerShell history for cheat names and log-wiping commands (the commands themselves are not sent), cheat-named files in your Desktop, Documents and temp folders, startup programs, cheat drivers, running macro scripts and whether this is a virtual machine.'/>
         <TextBlock Text='It never touches' FontWeight='SemiBold'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,0' Text='Passwords, browser history, personal files, messages or your screen.'/>
           </StackPanel>
@@ -136,6 +137,15 @@ namespace BountyLens
             Show(w, "DonePage");
         }
 
+        // The PIN inside pasted text such as "... type the PIN ABCD2345." or "PIN: abcd2345".
+        public static string PinIn(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length > 2000) return null;
+            Match m = Regex.Match(text, "\\bPIN\\b[\\s:]*([A-Za-z0-9]{8})\\b", RegexOptions.IgnoreCase);
+            if (!m.Success) m = Regex.Match(text, "^\\s*([A-Za-z0-9]{8})\\s*$");
+            return m.Success ? m.Groups[1].Value.ToUpperInvariant() : null;
+        }
+
         public static Window Build()
         {
             Window w = (Window)XamlReader.Parse(Xaml.Replace("Bounty Share Screen", Config.Brand).Replace("BountySMP", Config.Community));
@@ -185,6 +195,13 @@ namespace BountyLens
             // A full PIN continues by itself; nothing is scanned until Agree.
             pin.TextChanged += delegate { if (pin.Text.Trim().Length == 8) submit(); };
             pin.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) submit(); };
+            DataObject.AddPastingHandler(pin, delegate(object s, DataObjectPastingEventArgs e)
+            {
+                string code = PinIn(e.DataObject.GetData(DataFormats.UnicodeText) as string);
+                if (code == null) return;
+                e.CancelCommand();
+                pin.Text = code;
+            });
 
             CheckBox age = Get<CheckBox>(w, "Age");
             age.Click += delegate { Get<Button>(w, "Agree").IsEnabled = age.IsChecked == true; };
@@ -208,6 +225,7 @@ namespace BountyLens
                     scanner.Folders = claim.Folders;
                     scanner.Names = claim.Names;
                     scanner.Commands = claim.Commands;
+                    scanner.Modules = claim.Modules;
                     scanner.Progress = delegate(string step, double value) { job.ReportProgress((int)(value * 100), step); };
                     Dictionary<string, object> result = scanner.Run(claim.Needles, true);
                     result["consent"] = true; // only reachable through "Agree and scan"

@@ -18,7 +18,7 @@ using Microsoft.Win32;
 // the server sends the memory strings per scan and does all the judging.
 namespace BountyLens
 {
-    public class Scanner
+    public partial class Scanner
     {
         readonly string profile, appData, localAppData;
         readonly List<string> notes = new List<string>();
@@ -71,6 +71,8 @@ namespace BountyLens
             List<object> mods = Mods(gameDirs);
             Progress("Checking program history", 0.75);
             List<string> executed = includeSystem ? Executed() : new List<string>();
+            // Reading program files takes the longest, so it runs next to the other checks.
+            Task<List<object>> inside = Task.Factory.StartNew(delegate { return Inside(executed, includeSystem); });
             Progress("Checking deleted and downloaded files", 0.88);
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["processes"] = processes;
@@ -100,10 +102,14 @@ namespace BountyLens
             result["clients"] = ClientJars(gameDirs);
             result["vm"] = includeSystem ? VirtualMachine() : "";
             result["macros"] = includeSystem ? Macros() : new List<string>();
+            result["screens"] = includeSystem ? Screens(processes) : new List<object>();
+            result["loaders"] = includeSystem ? Loaders() : new List<string>();
             result["usb"] = includeSystem ? Usb() : new List<string>();
             result["lookups"] = includeSystem ? Lookups() : new List<string>();
             result["redirects"] = includeSystem ? Redirects() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
+            try { result["inside"] = inside.Result; } catch (AggregateException e) { gaps.Add("Could not look inside program files: " + e.InnerException.GetType().Name); }
+            if (notLooked > 0) notes.Add(notLooked + " older program files were not looked into (out of time).");
             result["notes"] = notes;
             result["gaps"] = gaps;
             Progress("Sending results", 0.96);
@@ -1036,6 +1042,8 @@ namespace BountyLens
                     d["unsigned"] = Unsigned(modules, pid);
                     d["injected"] = Injection(pid);
                     d["hooks"] = Hooks(pid);
+                    Deep(pid, d);
+                    d["javaOptions"] = JavaOptions(cmd);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
                     d["extraMods"] = LaunchJars(cmd);
                     result.Add(d);

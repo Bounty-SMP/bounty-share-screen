@@ -113,6 +113,9 @@ namespace BountyLens
             check(2, "envAgents", none, delegate { return includeSystem ? EnvAgents() : none; });
             check(2, "vm", "", delegate { return includeSystem ? VirtualMachine() : ""; });
             check(2, "macros", none, delegate { return includeSystem ? Macros() : none; });
+            check(2, "evidence", nobody, delegate { return includeSystem ? Evidence() : nobody; });
+            check(1, "setup", nobody, delegate { return Setup(gameDirs); });
+            check(3, "helpers", nobody, delegate { return Helpers(includeSystem); });
             check(2, "usbRemoved", 0L, delegate { return includeSystem ? UsbRemoved() : 0L; });
             check(3, "usb", none, delegate { return includeSystem ? Usb() : none; });
             check(3, "downloads", none, delegate { return Programs(Path.Combine(profile, "Downloads"), 3, 1500); });
@@ -128,8 +131,9 @@ namespace BountyLens
                 List<string> programs = Sorted(dropped, executed, started, zips);
                 Task<List<string>> streams = Task.Factory.StartNew(delegate { return Streams(dropped); }, TaskCreationOptions.LongRunning);
                 Task<List<object>> loose = Task.Factory.StartNew(delegate { return Loose(zips); }, TaskCreationOptions.LongRunning);
+                Task<List<object>> renamed = Task.Factory.StartNew(delegate { return Renamed(programs); }, TaskCreationOptions.LongRunning);
                 List<object> inside = Inside(programs);
-                lock (result) { result["inside"] = inside; result["streams"] = streams.Result; result["loose"] = loose.Result; }
+                lock (result) { result["renamed"] = renamed.Result; result["inside"] = inside; result["streams"] = streams.Result; result["loose"] = loose.Result; }
                 return executed;
             });
             for (int i = 0; i < 4; i++) if (System.Threading.Interlocked.Decrement(ref left[i]) == 0) Finished(i);
@@ -310,6 +314,9 @@ namespace BountyLens
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
             Dictionary<string, bool> modules = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             Regex wanted = Modules.Length == 0 ? null : new Regex(Modules, RegexOptions.IgnoreCase);
+            List<string> natives = new List<string>(), traits = new List<string>();
+            DateTime newest = DateTime.MinValue;
+            int mixins = 0;
             using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
             {
                 Stream whole = s;
@@ -330,8 +337,21 @@ namespace BountyLens
                         foreach (ZipArchiveEntry e in zip.Entries)
                         {
                             string name = e.Name;
+                            DateTime packed = e.LastWriteTime.UtcDateTime;
+                            if (packed.Year > 2000 && packed > newest) newest = packed;
+                            if (natives.Count < 10 && Regex.IsMatch(name, "\\.(dll|exe|bat|ps1|vbs)$", RegexOptions.IgnoreCase)) natives.Add(name.Length > 80 ? name.Substring(0, 80) : name);
                             if (name.EndsWith(".class", StringComparison.Ordinal))
                             {
+                                if (Traits.Length > 0 && e.Length < 60000 && mixins < 150 && traits.Count < 5 && e.FullName.IndexOf("mixin", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    mixins++;
+                                    using (MemoryStream copy = new MemoryStream((int)e.Length))
+                                    {
+                                        using (Stream from = e.Open()) from.CopyTo(copy);
+                                        string trait = Rule(copy.ToArray(), Traits);
+                                        if (trait != "" && !traits.Contains(trait)) traits.Add(trait);
+                                    }
+                                }
                                 classes++;
                                 int length = name.Length - 6, same = 0;
                                 bool foreign = false;
@@ -362,6 +382,9 @@ namespace BountyLens
             d["classes"] = classes;
             d["lookalike"] = lookalike;
             d["marks"] = marks;
+            d["natives"] = natives;
+            d["traits"] = traits;
+            d["late"] = newest == DateTime.MinValue ? 0 : (int)Math.Max(0, (newest - File.GetLastWriteTimeUtc(file)).TotalDays); // a file cannot be older than what is inside it
             d["scrambled"] = classes == 0 ? 0 : (double)scrambled / classes;
             return d;
         }
@@ -506,13 +529,17 @@ namespace BountyLens
                 for (int g = 1; g <= 4; g++)
                     if (m.Groups[g].Success) paths.AddRange(m.Groups[g].Value.Split(';'));
             List<object> result = new List<object>();
-            foreach (string p in paths)
+            for (int i = 0; i < paths.Count && i < 2000; i++)
             {
+                string p = paths[i];
                 if (result.Count >= 400) { gaps.Add("Too many launch files; some were not checked."); break; }
                 try
                 {
                     if (p.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && Path.IsPathRooted(p) && File.Exists(p)) result.Add(ReadJar(p));
-                    else if (p.StartsWith("@")) gaps.Add("The game was started with a mod list file that was not checked.");
+                    else if (p.StartsWith("@") && File.Exists(p.Substring(1)) && new FileInfo(p.Substring(1)).Length < 1000000) paths.AddRange(File.ReadAllLines(p.Substring(1)));
+                    else if (p.StartsWith("@")) gaps.Add("The game was started with a mod list file that could not be read.");
+                    else if (Path.IsPathRooted(p) && Directory.Exists(p))
+                        foreach (string jar in Directory.GetFiles(p, "*.jar")) { if (result.Count < 400) result.Add(ReadJar(jar)); }
                 }
                 catch (Exception e) { gaps.Add("Could not read a launch file: " + e.GetType().Name); }
             }
@@ -656,7 +683,25 @@ namespace BountyLens
                         }
             }
             catch (Exception e) { notes.Add("Could not read PowerShell history: " + e.GetType().Name); }
+            foreach (string place in new string[] { "Documents\\WindowsPowerShell", "Documents\\PowerShell", "OneDrive\\Documents\\WindowsPowerShell", "OneDrive\\Documents\\PowerShell" })
+                Try("PowerShell start-up files", delegate
+                {
+                    string own = Path.Combine(profile, place);
+                    if (Directory.Exists(own))
+                        foreach (string file in Directory.GetFiles(own, "*profile.ps1"))
+                            foreach (string text in File.ReadAllLines(file)) CommandLine("PowerShell start-up file", text, rules, null, result, seen);
+                });
             if (!includeSystem) return result;
+            Try("the Run box", delegate
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU"))
+                    if (k != null) foreach (string v in k.GetValueNames()) CommandLine("Run box", Convert.ToString(k.GetValue(v)), rules, cheat, result, seen);
+            });
+            Events("Microsoft-Windows-PowerShell/Operational", "EventID=4104", 14, 600, delegate(EventRecord r, long time)
+            {
+                // Only short ones: long scripts belong to programs, and cleaning tools mention the same places.
+                if (r.Properties.Count > 2 && Convert.ToString(r.Properties[2].Value).Length < 400) CommandLine("PowerShell log", Convert.ToString(r.Properties[2].Value), rules, null, result, seen);
+            });
             try
             {
                 using (ManagementObjectSearcher q = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'cmd.exe'"))
@@ -768,6 +813,7 @@ namespace BountyLens
             }
             catch (Exception e) { notes.Add("Program history check failed: " + e.GetType().Name); }
             if (includeSystem) Startup(result, seen);
+            if (includeSystem) MoreHistory(result, seen);
             if (includeSystem)
                 Events("Microsoft-Windows-Windows Defender/Operational", "EventID=1116 or EventID=1117 or EventID=5007", 30, 200, delegate(EventRecord r, long time)
                 {
@@ -1105,6 +1151,7 @@ namespace BountyLens
                         delegate { gone = Gone(pid); unsigned = Unsigned(modules, pid); },
                         delegate { injected = Injection(pid); },
                         delegate { hooks = Hooks(pid); },
+                        delegate { Around(pid, cmd, d); },
                         delegate { Deep(pid, deep); });
                     d["gone"] = gone;
                     d["memoryHits"] = memory;
@@ -1114,7 +1161,9 @@ namespace BountyLens
                     foreach (KeyValuePair<string, object> r in deep) d[r.Key] = r.Value;
                     d["javaOptions"] = JavaOptions(cmd);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
-                    d["extraMods"] = LaunchJars(cmd);
+                    List<object> extra = LaunchJars(cmd);
+                    OpenJars(d, extra);
+                    d["extraMods"] = extra;
                     result.Add(d);
                 }
             }
@@ -1584,7 +1633,7 @@ namespace BountyLens
                     foreach (FileSystemInfo other in new DirectoryInfo(folder).GetFileSystemInfos())
                         if (other.LastWriteTimeUtc > started && other.Name.StartsWith(".")) touched = false;
                     foreach (string f in Directory.GetFiles(folder, "*.jar"))
-                        if (File.GetLastWriteTimeUtc(f) > started) touched = true;
+                        if (File.GetLastWriteTimeUtc(f) > started || File.GetCreationTimeUtc(f) > started) touched = true; // a swapped file can keep its old date
                     if (touched) changed.Add(Redact(folder));
                 }
             }

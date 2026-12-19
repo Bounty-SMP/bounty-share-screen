@@ -357,15 +357,15 @@ namespace BountyLens
         // Huge files are read one at a time, to keep memory free for the game.
         string Look(string path)
         {
-            if (new FileInfo(path).Length < 8 << 20) return Rule(File.ReadAllBytes(path));
-            lock (large) return Rule(File.ReadAllBytes(path));
+            if (new FileInfo(path).Length < 8 << 20) return Rule(File.ReadAllBytes(path), Content);
+            lock (large) return Rule(File.ReadAllBytes(path), Content);
         }
 
         // A rule is a name and some groups, one per line. Every group needs one of its words (split by |) in the file.
-        string Rule(byte[] bytes)
+        static string Rule(byte[] bytes, string[] rules)
         {
             string text = Encoding.GetEncoding(28591).GetString(bytes);
-            foreach (string rule in Content)
+            foreach (string rule in rules)
             {
                 string[] lines = rule.Split('\n');
                 bool all = lines.Length > 1;

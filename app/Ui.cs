@@ -132,13 +132,13 @@ namespace BountyLens
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
             <TextBlock Text='Minecraft' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Mods, versions, mod lists in your game logs, cheat key settings, x-ray packs and a fingerprint of the game files.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <TextBlock Text='Running game' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Its launch files, loaded libraries, changed code and cheat names in its memory.'/></Grid></Border>
+            <TextBlock Text='Running game' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Its launch files, open jars, loaded libraries, changed code, cheat names in its memory and programs that touch it.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <TextBlock Text='Programs' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Clickers, macros, startup items, drivers, hidden windows, and what you ran, downloaded or deleted.'/></Grid></Border>
+            <TextBlock Text='Programs' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Clickers, macros, scripts, drivers, hidden windows, and what you ran, downloaded or deleted.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
             <TextBlock Text='Cheat traces' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Cheats in your folders, zip files, Recycle Bin, drives and USB sticks, cheat sites, certificates and PowerShell history. Your commands are not sent.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <TextBlock Text='This PC' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='If it is a virtual machine, and if you play from the same internet connection.'/></Grid></Border>
+            <TextBlock Text='This PC' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='If it is virtual or used remotely, if logs or the clock were changed, and if you play from this connection.'/></Grid></Border>
       </StackPanel></ScrollViewer>
     </DockPanel>
 
@@ -443,6 +443,7 @@ namespace BountyLens
                     scanner.Content = claim.Content;
                     scanner.DriverNames = claim.Drivers;
                     scanner.CheatIds = claim.CheatIds;
+                    scanner.Scripts = claim.Scripts; scanner.Traits = claim.Traits; scanner.Devices = claim.Devices;
                     scanner.Modules = claim.Modules;
                     scanner.Finished = delegate(int part) { job.ReportProgress(part); };
                     Dictionary<string, object> result = scanner.Run(claim.Needles, true);

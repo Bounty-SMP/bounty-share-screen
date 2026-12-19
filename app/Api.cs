@@ -12,7 +12,7 @@ namespace BountyLens
     public class Claim
     {
         public string Token, Staff, Player;
-        public string[] Needles, Programs, Domains, Folders, Names, Commands, Content, Drivers, CheatIds;
+        public string[] Needles, Programs, Domains, Folders, Names, Commands, Content, Drivers, CheatIds, Scripts, Traits, Devices;
         public string Modules;
     }
 
@@ -104,6 +104,7 @@ namespace BountyLens
             c.Content = Strings(r, "content");
             c.Drivers = Strings(r, "drivers");
             c.CheatIds = Strings(r, "cheatIds");
+            c.Scripts = Strings(r, "scripts"); c.Traits = Strings(r, "traits"); c.Devices = Strings(r, "devices");
             c.Modules = string.Join("|", Strings(r, "modules"));
             return c;
         }

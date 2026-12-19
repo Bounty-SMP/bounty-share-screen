@@ -247,11 +247,11 @@ namespace BountyLens
         }
 
         // Programs that hide their window from recordings, or draw an invisible click-through window over the game.
-        List<object> Screens(List<object> processes)
+        List<object> Screens(List<KeyValuePair<int, string>> running)
         {
             List<object> result = new List<object>();
             Dictionary<int, bool> games = new Dictionary<int, bool>();
-            foreach (object o in processes) games[(int)((Dictionary<string, object>)o)["pid"]] = true;
+            foreach (KeyValuePair<int, string> g in running) games[g.Key] = true;
             List<Area> screens = new List<Area>();
             List<KeyValuePair<IntPtr, int>> windows = new List<KeyValuePair<IntPtr, int>>();
             EachWindow each = delegate(IntPtr w, IntPtr extra)
@@ -331,43 +331,17 @@ namespace BountyLens
         // ---- what program files are made for ----
 
         // A cheat can be renamed, but it still has to contain what it works with. Only the path and which rule matched are sent.
-        List<object> Inside(List<string> executed, bool includeSystem)
+        List<object> Inside(List<string> programs)
         {
             List<object> result = new List<object>();
             if (Content.Length == 0) return result;
-            Dictionary<string, DateTime> files = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
-            Action<string> offer = delegate(string path)
-            {
-                try
-                {
-                    string ext = Path.GetExtension(path).ToLowerInvariant();
-                    if (ext != ".dll" && ext != ".exe" && ext != ".jar" || Path.GetFileName(path).IndexOf("ShareScreen", StringComparison.OrdinalIgnoreCase) >= 0) return;
-                    FileInfo file = new FileInfo(path);
-                    if (file.Exists && file.Length > 400 && file.Length < 48L << 20) files[path] = file.LastWriteTimeUtc > file.CreationTimeUtc ? file.LastWriteTimeUtc : file.CreationTimeUtc;
-                }
-                catch (Exception) { } // names Windows will not open
-            };
-            foreach (string folder in new string[] { Path.Combine(profile, "Downloads"), Path.Combine(profile, "Desktop"), Path.Combine(profile, "OneDrive\\Desktop"), Path.Combine(profile, "Documents"), Path.Combine(localAppData, "Temp"), appData })
-                foreach (string f in Programs(folder, 2, 4000, false)) offer(f);
-            string programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            if (includeSystem)
-                foreach (string f in executed)
-                {
-                    string path = f.Replace("%USERPROFILE%", profile);
-                    if (path.Length > 3 && path[1] == ':' && !InWindows(path) && !path.StartsWith(programs, StringComparison.OrdinalIgnoreCase)) offer(path);
-                }
-            List<string> order = new List<string>(files.Keys);
-            order.Sort(delegate(string a, string b) { return files[b].CompareTo(files[a]); }); // newest first
-            if (order.Count > 1200) order.RemoveRange(1200, order.Count - 1200);
             Stopwatch clock = Stopwatch.StartNew();
-            ParallelOptions options = new ParallelOptions();
-            options.MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
-            Parallel.ForEach(order, options, delegate(string path)
+            Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 12000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
+                if (clock.ElapsedMilliseconds > 8000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
                 try
                 {
-                    string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Rule(File.ReadAllBytes(path));
+                    string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);
                     if (rule == "" || rule != "agent" && IsSigned(path)) return;
                     Dictionary<string, object> d = new Dictionary<string, object>();
                     d["path"] = Redact(path); d["rule"] = rule;
@@ -376,6 +350,15 @@ namespace BountyLens
                 catch (Exception) { } // in use, or not a real program
             });
             return result;
+        }
+
+        readonly object large = new object();
+
+        // Huge files are read one at a time, to keep memory free for the game.
+        string Look(string path)
+        {
+            if (new FileInfo(path).Length < 8 << 20) return Rule(File.ReadAllBytes(path));
+            lock (large) return Rule(File.ReadAllBytes(path));
         }
 
         // A rule is a name and some groups, one per line. Every group needs one of its words (split by |) in the file.

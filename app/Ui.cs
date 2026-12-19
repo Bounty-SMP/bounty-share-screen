@@ -125,7 +125,7 @@ namespace BountyLens
       <TextBlock DockPanel.Dock='Bottom' FontSize='13.5' Margin='0,0,0,13'><Hyperlink x:Name='Privacy' Foreground='#FF8088'>Read everything we collect</Hyperlink><Run Text='&#160;&#160;&#160;&#160;&#160;&#160;'/><Hyperlink x:Name='Terms' Foreground='#FF8088'>Terms</Hyperlink></TextBlock>
       <Border DockPanel.Dock='Bottom' BorderBrush='#242127' BorderThickness='0,1' Padding='0,8' Margin='0,0,0,12'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
         <TextBlock Text='Never' FontSize='14' FontWeight='SemiBold' Foreground='#3ECF8E'/>
-        <TextBlock Grid.Column='1' Style='{StaticResource Small}' Foreground='#F6F4F4' Text='Passwords, browser history, personal files, messages or your screen.'/></Grid></Border>
+        <TextBlock Grid.Column='1' Style='{StaticResource Small}' Foreground='#F6F4F4' Text='Passwords, browser history, photos, documents, messages or your screen.'/></Grid></Border>
       <TextBlock DockPanel.Dock='Top' Style='{StaticResource H}'>Before the <Italic Foreground='#FF2D3D'>scan</Italic></TextBlock>
       <TextBlock x:Name='Who' DockPanel.Dock='Top' Style='{StaticResource Muted}' Margin='0,2,0,6'/>
       <ScrollViewer VerticalScrollBarVisibility='Auto' Focusable='False'><StackPanel Margin='0,0,8,0'>
@@ -136,7 +136,7 @@ namespace BountyLens
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
             <TextBlock Text='Programs' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Clickers, macros, startup items, drivers, hidden windows, and what you ran, downloaded or deleted.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <TextBlock Text='Cheat traces' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Cheat files in your folders and on USB sticks, cheat sites, hosts file, certificates and PowerShell history. Your commands are not sent.'/></Grid></Border>
+            <TextBlock Text='Cheat traces' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Cheats in your folders, zip files, Recycle Bin, drives and USB sticks, cheat sites, certificates and PowerShell history. Your commands are not sent.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
             <TextBlock Text='This PC' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='If it is a virtual machine, and if you play from the same internet connection.'/></Grid></Border>
       </StackPanel></ScrollViewer>
@@ -231,40 +231,35 @@ namespace BountyLens
             Get<TextBlock>(w, "Count").Text = page == "PinPage" ? "1 of 3" : page == "ConsentPage" ? "2 of 3" : page == "ScanPage" ? "3 of 3" : "";
         }
 
-        // Rough seconds each part of a scan takes, keyed by the progress value that starts it.
-        static readonly double[] Starts = { 0.01, 0.05, 0.45, 0.75, 0.88, 0.96 };
-        static readonly double[] Seconds = { 2, 18, 12, 3, 12, 4 };
+        const double Usual = 14; // seconds a scan normally takes
 
-        // What to tell the player, from the part being checked and how long it has been running.
-        public static string TimeLeft(double value, double inStep)
+        // What to tell the player, from how long the scan has been running.
+        public static string TimeLeft(double seconds, bool sending)
         {
-            int i = 0;
-            while (i + 1 < Starts.Length && value >= Starts[i + 1] - 0.001) i++;
-            if (inStep > Seconds[i] * 2) return "Still working, there is a lot to check on this PC";
-            double left = Math.Max(1, Seconds[i] - inStep);
-            for (int n = i + 1; n < Seconds.Length; n++) left += Seconds[n];
-            if (left > 50) return "About a minute left";
-            if (left < 8) return "Almost done";
+            double left = Usual - seconds;
+            if (left < -Usual) return "Still working, there is a lot to check on this PC";
+            if (sending || left < 4) return "Almost done";
             return "About " + (int)(Math.Ceiling(left / 5) * 5) + " seconds left";
         }
 
-        // Moves the ring smoothly between the real progress points, so it never looks stuck.
-        static DispatcherTimer Animate(Window w, Func<double> reached, Func<string> step)
+        static readonly string[] Doing = { "Looking at the running game", "Checking mods", "Checking program history", "Checking files and traces" };
+
+        // The parts run side by side. The ring follows the clock and jumps ahead when a part is done, so it never looks stuck.
+        static DispatcherTimer Animate(Window w, bool[] finished, Func<bool> sending)
         {
-            double shown = 0.01, last = 0;
-            Stopwatch inStep = Stopwatch.StartNew();
+            double shown = 0.01;
+            Stopwatch clock = Stopwatch.StartNew();
             DispatcherTimer timer = new DispatcherTimer();
             timer.Interval = TimeSpan.FromMilliseconds(40);
             timer.Tick += delegate
             {
-                double value = reached();
-                if (value != last) { last = value; inStep.Restart(); }
-                int i = 0;
-                while (i + 1 < Starts.Length && value >= Starts[i + 1] - 0.001) i++;
-                double ceiling = i + 1 < Starts.Length ? Starts[i + 1] - 0.02 : 0.99;
-                shown += shown < value ? (value - shown) * 0.12 : Math.Max(0, ceiling - shown) * 0.04 / Seconds[i];
-                SetProgress(w, step(), shown);
-                Get<TextBlock>(w, "Eta").Text = TimeLeft(value, inStep.Elapsed.TotalSeconds);
+                int done = 0, first = -1;
+                for (int i = 0; i < 4; i++) if (finished[i]) done++; else if (first < 0) first = i;
+                double seconds = clock.Elapsed.TotalSeconds;
+                double target = sending() ? 0.98 : Math.Max(0.2 * done, 0.92 * (1 - Math.Exp(-1.8 * seconds / Usual)));
+                shown += Math.Max(0, target - shown) * 0.12;
+                SetProgress(w, first < 0 ? "Sending results" : Doing[first], shown, finished);
+                Get<TextBlock>(w, "Eta").Text = TimeLeft(seconds, sending());
             };
             if (Moving(w))
             {
@@ -280,12 +275,11 @@ namespace BountyLens
             return timer;
         }
 
-        public static void SetProgress(Window w, string step, double value)
+        public static void SetProgress(Window w, string step, double value, bool[] finished)
         {
             value = Math.Max(0, Math.Min(0.999, value));
             double angle = value * 2 * Math.PI, r = 92, c = 95;
-            int part = -1;
-            while (part + 2 < Starts.Length && value >= Starts[part + 2] - 0.001) part++;
+            bool sending = Array.TrueForAll(finished, delegate(bool one) { return one; });
             PathFigure f = new PathFigure();
             f.StartPoint = new Point(c, c - r);
             f.Segments.Add(new ArcSegment(new Point(c + r * Math.Sin(angle), c - r * Math.Cos(angle)), new Size(r, r), 0, value > 0.5, SweepDirection.Clockwise, true));
@@ -296,11 +290,12 @@ namespace BountyLens
             Get<TextBlock>(w, "Step").Text = step;
             for (int i = 0; i < 5; i++)
             {
-                Get<FrameworkElement>(w, "Check" + i).Visibility = i < part ? Visibility.Visible : Visibility.Collapsed;
+                bool done = i < 4 && finished[i], busy = i < 4 ? !done : sending;
+                Get<FrameworkElement>(w, "Check" + i).Visibility = done ? Visibility.Visible : Visibility.Collapsed;
                 Ellipse dot = Get<Ellipse>(w, "Dot" + i);
-                dot.Visibility = i < part ? Visibility.Collapsed : Visibility.Visible;
-                if (i == part) dot.Fill = Get<Path>(w, "Ring").Stroke;
-                if (i <= part) Get<TextBlock>(w, "Part" + i).Foreground = w.Foreground;
+                dot.Visibility = done ? Visibility.Collapsed : Visibility.Visible;
+                if (busy) dot.Fill = Get<Path>(w, "Ring").Stroke;
+                if (busy || done) Get<TextBlock>(w, "Part" + i).Foreground = w.Foreground;
             }
         }
 
@@ -431,10 +426,10 @@ namespace BountyLens
             Get<Button>(w, "Agree").Click += delegate
             {
                 Show(w, "ScanPage");
-                SetProgress(w, "Starting", 0.01);
-                double reached = 0.01;
-                string doing = "Starting";
-                DispatcherTimer moving = Animate(w, delegate { return reached; }, delegate { return doing; });
+                bool[] finished = new bool[4];
+                bool sending = false;
+                SetProgress(w, "Starting", 0.01, finished);
+                DispatcherTimer moving = Animate(w, finished, delegate { return sending; });
                 BackgroundWorker job = new BackgroundWorker();
                 job.WorkerReportsProgress = true;
                 job.DoWork += delegate
@@ -446,13 +441,16 @@ namespace BountyLens
                     scanner.Names = claim.Names;
                     scanner.Commands = claim.Commands;
                     scanner.Content = claim.Content;
+                    scanner.DriverNames = claim.Drivers;
+                    scanner.CheatIds = claim.CheatIds;
                     scanner.Modules = claim.Modules;
-                    scanner.Progress = delegate(string step, double value) { job.ReportProgress((int)(value * 100), step); };
+                    scanner.Finished = delegate(int part) { job.ReportProgress(part); };
                     Dictionary<string, object> result = scanner.Run(claim.Needles, true);
                     result["consent"] = true; // only reachable through "Agree and scan"
+                    job.ReportProgress(4);
                     Api.Report(claim, result);
                 };
-                job.ProgressChanged += delegate(object s, ProgressChangedEventArgs e) { reached = e.ProgressPercentage / 100.0; doing = (string)e.UserState; };
+                job.ProgressChanged += delegate(object s, ProgressChangedEventArgs e) { if (e.ProgressPercentage < 4) finished[e.ProgressPercentage] = true; else sending = true; };
                 job.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)
                 {
                     moving.Stop();

@@ -92,6 +92,9 @@ namespace BountyLens
             result["folders"] = CheatFolders(gameDirs);
             result["leftovers"] = Leftovers(gameDirs, includeSystem);
             result["powershell"] = PowerShell(includeSystem);
+            result["files"] = Elsewhere();
+            result["vm"] = includeSystem ? VirtualMachine() : "";
+            result["macros"] = includeSystem ? Macros() : new List<string>();
             result["usb"] = includeSystem ? Usb() : new List<string>();
             result["lookups"] = includeSystem ? Lookups() : new List<string>();
             result["envAgents"] = includeSystem ? EnvAgents() : new List<string>();
@@ -375,6 +378,78 @@ namespace BountyLens
                 }
             }
             catch (Exception e) { notes.Add("Could not read recent files: " + e.GetType().Name); }
+            return result;
+        }
+
+        // ---- other places cheats get parked, virtual machines, macro scripts ----
+
+        // Only files named like a known cheat are sent, from folders people drop downloads into.
+        List<string> Elsewhere()
+        {
+            List<string> result = new List<string>();
+            if (Names.Length == 0) return result;
+            Regex cheat = new Regex("(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase);
+            Stopwatch clock = Stopwatch.StartNew();
+            int looked = 0;
+            Stack<KeyValuePair<string, int>> folders = new Stack<KeyValuePair<string, int>>();
+            foreach (string root in new string[] { Path.Combine(profile, "Desktop"), Path.Combine(profile, "OneDrive\\Desktop"),
+                Path.Combine(profile, "Documents"), Path.Combine(localAppData, "Temp"), appData })
+                folders.Push(new KeyValuePair<string, int>(root, 0));
+            while (folders.Count > 0 && result.Count < 100 && looked < 40000 && clock.ElapsedMilliseconds < 4000)
+            {
+                KeyValuePair<string, int> folder = folders.Pop();
+                try
+                {
+                    if (!Directory.Exists(folder.Key)) continue;
+                    foreach (string file in Directory.EnumerateFiles(folder.Key))
+                    {
+                        if (++looked >= 40000) break;
+                        string ext = Path.GetExtension(file).ToLowerInvariant();
+                        if ((ext == ".jar" || ext == ".exe" || ext == ".dll" || ext == ".zip" || ext == ".rar") && cheat.IsMatch(Path.GetFileName(file)) && result.Count < 100)
+                            result.Add(Redact(file));
+                    }
+                    if (folder.Value >= 3) continue;
+                    foreach (string next in Directory.EnumerateDirectories(folder.Key))
+                        if ((File.GetAttributes(next) & FileAttributes.ReparsePoint) == 0) folders.Push(new KeyValuePair<string, int>(next, folder.Value + 1));
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+            }
+            return result;
+        }
+
+        // A scan run inside a virtual machine sees a clean computer instead of the one being played on.
+        string VirtualMachine()
+        {
+            try
+            {
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
+                    foreach (ManagementObject o in q.Get())
+                        using (o)
+                        {
+                            string name = o["Manufacturer"] + " " + o["Model"];
+                            if (Regex.IsMatch(name, "vmware|virtualbox|innotek|qemu|parallels|\\bkvm\\b|xen|Microsoft Corporation Virtual Machine", RegexOptions.IgnoreCase)) return name;
+                        }
+            }
+            catch (Exception e) { notes.Add("Could not check for a virtual machine: " + e.GetType().Name); }
+            return "";
+        }
+
+        // Running AutoHotkey scripts: only the script's file name.
+        List<string> Macros()
+        {
+            List<string> result = new List<string>();
+            try
+            {
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE Name LIKE 'AutoHotkey%'"))
+                    foreach (ManagementObject o in q.Get())
+                        using (o)
+                        {
+                            Match m = Regex.Match(o["CommandLine"] as string ?? "", "([^\\\\/\"]+\\.ahk)\\b", RegexOptions.IgnoreCase);
+                            if (result.Count < 10) result.Add(m.Success ? Redact(m.Groups[1].Value) : "(script name not shown)");
+                        }
+            }
+            catch (Exception e) { notes.Add("Could not check macro scripts: " + e.GetType().Name); }
             return result;
         }
 

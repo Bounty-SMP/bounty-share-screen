@@ -76,7 +76,7 @@ namespace BountyLens
         <Border Background='#151518' BorderBrush='#27272C' BorderThickness='1' CornerRadius='12' Padding='16,14' Margin='0,0,0,14'>
           <StackPanel>
         <TextBlock Text='It checks' FontWeight='SemiBold'/>
-        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, names of .exe and .jar files that were run, opened, downloaded or deleted, and your PowerShell history for cheat names and log-wiping commands (the commands themselves are not sent).'/>
+        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, names of .exe and .jar files that were run, opened, downloaded or deleted, and your PowerShell history for cheat names and log-wiping commands (the commands themselves are not sent), cheat-named files in your Desktop, Documents and temp folders, running macro scripts and whether this is a virtual machine.'/>
         <TextBlock Text='It never touches' FontWeight='SemiBold'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,0' Text='Passwords, browser history, personal files, messages or your screen.'/>
           </StackPanel>
@@ -182,6 +182,8 @@ namespace BountyLens
                 job.RunWorkerAsync();
             };
             next.Click += delegate { submit(); };
+            // A full PIN continues by itself; nothing is scanned until Agree.
+            pin.TextChanged += delegate { if (pin.Text.Trim().Length == 8) submit(); };
             pin.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) submit(); };
 
             CheckBox age = Get<CheckBox>(w, "Age");

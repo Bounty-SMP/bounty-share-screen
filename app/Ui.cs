@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace BountyLens
@@ -15,28 +16,28 @@ namespace BountyLens
     {
         const string Xaml = @"
 <Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
-  Title='Bounty Share Screen' Width='520' Height='640' ResizeMode='CanMinimize' WindowStartupLocation='CenterScreen'
-  Background='#0F1012' Foreground='#ECEBE6' FontFamily='Segoe UI Variable Text, Segoe UI' FontSize='15' UseLayoutRounding='True'>
+  Title='Bounty Share Screen' Width='520' Height='690' ResizeMode='CanMinimize' WindowStartupLocation='CenterScreen'
+  Background='#0A0A0C' Foreground='#F6F4F4' FontFamily='Segoe UI Variable Text, Segoe UI' FontSize='15' UseLayoutRounding='True'>
   <Window.Resources>
     <Style x:Key='H' TargetType='TextBlock'>
       <Setter Property='FontFamily' Value='Bahnschrift'/><Setter Property='FontSize' Value='34'/>
       <Setter Property='FontWeight' Value='SemiBold'/><Setter Property='TextWrapping' Value='Wrap'/>
     </Style>
     <Style x:Key='Muted' TargetType='TextBlock'>
-      <Setter Property='Foreground' Value='#9DA1A9'/><Setter Property='TextWrapping' Value='Wrap'/>
+      <Setter Property='Foreground' Value='#9D9AA1'/><Setter Property='TextWrapping' Value='Wrap'/>
       <Setter Property='LineHeight' Value='23'/>
     </Style>
     <Style TargetType='Button'>
       <Setter Property='Height' Value='48'/><Setter Property='Cursor' Value='Hand'/>
-      <Setter Property='Background' Value='#ECEBE6'/><Setter Property='Foreground' Value='#0F1012'/>
+      <Setter Property='Background' Value='#FF2D3D'/><Setter Property='Foreground' Value='#FFFFFF'/>
       <Setter Property='FontWeight' Value='SemiBold'/><Setter Property='FocusVisualStyle' Value='{x:Null}'/>
       <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
-        <Border x:Name='b' Background='{TemplateBinding Background}' BorderThickness='2' BorderBrush='Transparent' CornerRadius='4'>
+        <Border x:Name='b' Background='{TemplateBinding Background}' BorderThickness='2' BorderBrush='Transparent' CornerRadius='10'>
           <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Opacity' Value='0.88'/></Trigger>
-          <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='#FF5254'/></Trigger>
+          <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='#FF2D3D'/></Trigger>
           <Trigger Property='IsEnabled' Value='False'><Setter TargetName='b' Property='Opacity' Value='0.3'/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
@@ -45,45 +46,49 @@ namespace BountyLens
   <Grid Margin='36,28,36,32'>
     <Grid.RowDefinitions><RowDefinition Height='Auto'/><RowDefinition Height='*'/></Grid.RowDefinitions>
     <StackPanel Orientation='Horizontal'>
-      <Grid Width='22' Height='22'><Ellipse Stroke='#FF5254' StrokeThickness='3'/><Ellipse Width='8' Height='8' Fill='#ECEBE6'/></Grid>
+      <Image x:Name='Logo' Width='34' Height='34' RenderOptions.BitmapScalingMode='HighQuality'/>
       <TextBlock Text='Bounty Share Screen' FontFamily='Bahnschrift' FontSize='19' FontWeight='SemiBold' Margin='11,0,0,0' VerticalAlignment='Center'/>
     </StackPanel>
 
     <DockPanel x:Name='PinPage' Grid.Row='1' Margin='0,44,0,0'>
       <Button x:Name='Continue' DockPanel.Dock='Bottom' Content='Continue' IsEnabled='False'/>
-      <TextBlock x:Name='PinError' DockPanel.Dock='Bottom' Foreground='#FF5254' TextWrapping='Wrap' Margin='0,0,0,14'/>
+      <TextBlock x:Name='PinError' DockPanel.Dock='Bottom' Foreground='#FF2D3D' TextWrapping='Wrap' Margin='0,0,0,14'/>
       <StackPanel VerticalAlignment='Top'>
         <TextBlock Style='{StaticResource H}' Text='Enter your PIN'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,10,0,28' Text='A BountySMP staff member gives you this. It works once and expires after 10 minutes.'/>
-        <Border BorderBrush='#3A3E45' BorderThickness='1' CornerRadius='4' Background='#16181B'>
+        <Border BorderBrush='#27272C' BorderThickness='1' CornerRadius='12' Background='#151518'>
           <TextBox x:Name='Pin' MaxLength='8' CharacterCasing='Upper' Height='68' FontFamily='Cascadia Mono, Consolas' FontSize='32'
-                   HorizontalContentAlignment='Center' VerticalContentAlignment='Center' Background='Transparent' Foreground='#ECEBE6'
-                   CaretBrush='#FF5254' BorderThickness='0' AutomationProperties.Name='Screenshare PIN'/>
+                   HorizontalContentAlignment='Center' VerticalContentAlignment='Center' Background='Transparent' Foreground='#F6F4F4'
+                   CaretBrush='#FF2D3D' BorderThickness='0' AutomationProperties.Name='Screenshare PIN'/>
         </Border>
       </StackPanel>
     </DockPanel>
 
     <DockPanel x:Name='ConsentPage' Grid.Row='1' Margin='0,36,0,0' Visibility='Collapsed'>
-      <Button x:Name='Cancel' DockPanel.Dock='Bottom' Content='Cancel' Background='Transparent' Foreground='#9DA1A9' Height='40' Margin='0,8,0,0'/>
+      <Button x:Name='Cancel' DockPanel.Dock='Bottom' Content='Cancel' Background='Transparent' Foreground='#9D9AA1' Height='40' Margin='0,8,0,0'/>
       <Button x:Name='Agree' DockPanel.Dock='Bottom' Content='Agree and scan' IsEnabled='False'/>
-      <CheckBox x:Name='Age' DockPanel.Dock='Bottom' Foreground='#ECEBE6' FontSize='13' Margin='0,0,0,16' VerticalContentAlignment='Center'>
+      <CheckBox x:Name='Age' DockPanel.Dock='Bottom' Foreground='#F6F4F4' FontSize='13' Margin='0,0,0,16' VerticalContentAlignment='Center'>
         <TextBlock TextWrapping='Wrap' Text='I agree to the terms and privacy page. I am 13 or older, and if I am under 18 a parent or guardian is OK with this scan.'/>
       </CheckBox>
       <StackPanel VerticalAlignment='Top'>
         <TextBlock Style='{StaticResource H}' Text='Before the scan'/>
         <TextBlock x:Name='Who' Style='{StaticResource Muted}' Margin='0,8,0,20'/>
+        <Border Background='#151518' BorderBrush='#27272C' BorderThickness='1' CornerRadius='12' Padding='16,14' Margin='0,0,0,14'>
+          <StackPanel>
         <TextBlock Text='It checks' FontWeight='SemiBold'/>
         <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Your Minecraft mods, versions and the mod lists in your game logs, the running game and its launch files, auto clickers, and names of .exe and .jar files that were run, opened, downloaded or deleted.'/>
         <TextBlock Text='It never touches' FontWeight='SemiBold'/>
-        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,16' Text='Passwords, browser history, personal files, messages or your screen.'/>
-        <TextBlock><Hyperlink x:Name='Privacy' Foreground='#8AB4FF'>Read everything we collect</Hyperlink>   <Hyperlink x:Name='Terms' Foreground='#8AB4FF'>Terms</Hyperlink></TextBlock>
+        <TextBlock Style='{StaticResource Muted}' Margin='0,4,0,0' Text='Passwords, browser history, personal files, messages or your screen.'/>
+          </StackPanel>
+        </Border>
+        <TextBlock><Hyperlink x:Name='Privacy' Foreground='#FF8088'>Read everything we collect</Hyperlink>   <Hyperlink x:Name='Terms' Foreground='#FF8088'>Terms</Hyperlink></TextBlock>
       </StackPanel>
     </DockPanel>
 
     <StackPanel x:Name='ScanPage' Grid.Row='1' VerticalAlignment='Center' Visibility='Collapsed'>
       <Grid Width='190' Height='190' Margin='0,0,0,34'>
-        <Ellipse Stroke='#292C31' StrokeThickness='6'/>
-        <Path x:Name='Ring' Stroke='#FF5254' StrokeThickness='6' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
+        <Ellipse Stroke='#27272C' StrokeThickness='6'/>
+        <Path x:Name='Ring' Stroke='#FF2D3D' StrokeThickness='6' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
         <TextBlock x:Name='Percent' Style='{StaticResource H}' FontSize='44' HorizontalAlignment='Center' VerticalAlignment='Center' Text='0%'/>
       </Grid>
       <TextBlock x:Name='Step' Style='{StaticResource Muted}' TextAlignment='Center' Text='Starting'/>
@@ -99,6 +104,8 @@ namespace BountyLens
     </DockPanel>
   </Grid>
 </Window>";
+
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
         static T Get<T>(Window w, string name) where T : class { return w.FindName(name) as T; }
 
@@ -132,6 +139,22 @@ namespace BountyLens
         public static Window Build()
         {
             Window w = (Window)XamlReader.Parse(Xaml.Replace("Bounty Share Screen", Config.Brand).Replace("BountySMP", Config.Community));
+            using (System.IO.Stream logo = typeof(Ui).Assembly.GetManifestResourceStream("logo.png"))
+            {
+                BitmapImage image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.StreamSource = logo;
+                image.EndInit();
+                Get<Image>(w, "Logo").Source = image;
+                w.Icon = image;
+            }
+            // Dark title bar to match the window; older Windows ignores it.
+            w.SourceInitialized += delegate
+            {
+                int on = 1;
+                DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(w).Handle, 20, ref on, 4);
+            };
             TextBox pin = Get<TextBox>(w, "Pin");
             Button next = Get<Button>(w, "Continue");
             TextBlock error = Get<TextBlock>(w, "PinError");

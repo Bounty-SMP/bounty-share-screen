@@ -1146,18 +1146,21 @@ namespace BountyLens
                     Dictionary<string, object> deep = new Dictionary<string, object>();
                     List<string> gone = null, memory = null, unsigned = null, injected = null;
                     List<object> hooks = null;
+                    Dictionary<string, object> classes = null;
                     Parallel.Invoke(
                         delegate { memory = ScanMemory(pid, needles); },
                         delegate { gone = Gone(pid); unsigned = Unsigned(modules, pid); },
                         delegate { injected = Injection(pid); },
                         delegate { hooks = Hooks(pid); },
                         delegate { Around(pid, cmd, d); },
-                        delegate { Deep(pid, deep); });
+                        delegate { Deep(pid, deep); },
+                        delegate { classes = Classes(pid); });
                     d["gone"] = gone;
                     d["memoryHits"] = memory;
                     d["unsigned"] = unsigned;
                     d["injected"] = injected;
                     d["hooks"] = hooks;
+                    d["classes"] = classes;
                     foreach (KeyValuePair<string, object> r in deep) d[r.Key] = r.Value;
                     d["javaOptions"] = JavaOptions(cmd);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);

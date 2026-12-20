@@ -445,6 +445,7 @@ namespace BountyLens
                     scanner.CheatIds = claim.CheatIds;
                     scanner.Scripts = claim.Scripts; scanner.Traits = claim.Traits; scanner.Devices = claim.Devices;
                     scanner.Modules = claim.Modules;
+                    scanner.Acts = claim.Acts; scanner.Labels = claim.Labels;
                     scanner.Finished = delegate(int part) { job.ReportProgress(part); };
                     Dictionary<string, object> result = scanner.Run(claim.Needles, true);
                     result["consent"] = true; // only reachable through "Agree and scan"

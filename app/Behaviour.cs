@@ -1,0 +1,170 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+// Finds cheats that nobody has a name for yet, by what their code does and by the marks they leave in Java.
+// Like the list of classes, this only reads: nothing is written to the game and nothing runs inside it.
+namespace BountyLens
+{
+    public partial class Scanner
+    {
+        public string[] Acts = new string[0]; // "attack=name&name": code that uses all of these names can do this
+        public string Labels = "";            // feature names as a cheat menu shows them
+
+        sealed class Family
+        {
+            public string Name, Loader; public int Count; public bool Game;
+            public Dictionary<string, int> Acts = new Dictionary<string, int>();
+            public List<string> Labels = new List<string>();
+        }
+
+        // The game's own code. Without a mod loader its classes have names of a few letters and no folder.
+        static readonly Regex GameCode = new Regex("^(net/minecraft/|com/mojang/blaze3d/|[a-z]{1,4}(\\$[a-z0-9]{1,3})?$)");
+        // A launcher starts these from outside Java.
+        static readonly Regex GameStart = new Regex("^net/minecraft/(client/main/Main|launchwrapper/|bundler/|server/Main|client/MinecraftApplet)");
+
+        // Classes are judged together when they come from one maker.
+        static string FamilyOf(string name)
+        {
+            string[] p = name.Split('/');
+            int folders = p.Length - 1;
+            bool all = true;
+            for (int i = 0; i < folders; i++) if (p[i].Length > 2) all = false;
+            if (folders == 0 || all) return "(short names)";
+            bool shared = Regex.IsMatch(name, "^((com|io|org|net|me|dev)/)?(github|gitlab|example)/");
+            return string.Join("/", p, 0, Math.Min(folders, shared ? 3 : 2));
+        }
+
+        void Behaviour(IntPtr h, JavaView view, List<LoadedClass> all, List<Span> loaded, Dictionary<string, object> d)
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            const int Limit = 12000;
+            // Names are stored once in Java, so a name is looked at once and after that only its address is compared.
+            Dictionary<string, int> wanted = new Dictionary<string, int>();
+            List<KeyValuePair<string, int[]>> acts = new List<KeyValuePair<string, int[]>>();
+            foreach (string rule in Acts)
+            {
+                int split = rule.IndexOf('=');
+                if (split < 1) continue;
+                string[] names = rule.Substring(split + 1).Split('&');
+                int[] ids = new int[names.Length];
+                for (int i = 0; i < names.Length; i++) { if (!wanted.TryGetValue(names[i], out ids[i])) wanted[names[i]] = ids[i] = wanted.Count + 1; }
+                acts.Add(new KeyValuePair<string, int[]>(rule.Substring(0, split), ids));
+            }
+            Regex label = Labels.Length == 0 ? null : new Regex(Labels, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            Dictionary<long, int> known = new Dictionary<long, int>();
+            Dictionary<long, string> labels = new Dictionary<long, string>();
+            Dictionary<string, bool> gameLoaders = new Dictionary<string, bool>();
+            int game = 0, marked = 0;
+            foreach (LoadedClass c in all) if (c.Loader != "" && GameCode.IsMatch(c.Name)) { game++; gameLoaders[c.Loader] = true; }
+
+            List<string> ids2 = new List<string>(), natives = new List<string>(), moved = new List<string>();
+            Dictionary<string, Family> families = new Dictionary<string, Family>();
+            Dictionary<long, bool> entries = new Dictionary<long, bool>();
+            long low = view.Static("CodeCache._low_bound"), high = view.Static("CodeCache._high_bound");
+            bool done = true;
+            byte[] tags = new byte[65536], slots = new byte[65536 * 8];
+            foreach (LoadedClass c in all)
+            {
+                if (clock.ElapsedMilliseconds > Limit) { done = false; break; }
+                if (c.Loader != "" && GameCode.IsMatch(c.Name))
+                {
+                    if (!GameStart.IsMatch(c.Name) && view.AskedFromOutside(c)) { marked++; if (ids2.Count < 40) ids2.Add(c.Name); }
+                    Patched(h, view, c, low, high, entries, loaded, natives, moved);
+                    continue;
+                }
+                if (JavasOwn.IsMatch(c.Name)) continue;
+                int n = view.Pool(c, tags, slots);
+                if (n == 0) continue;
+                Family f;
+                string name = FamilyOf(c.Name), key = name + "|" + c.Loader;
+                if (!families.TryGetValue(key, out f)) { families[key] = f = new Family(); f.Name = name; f.Loader = c.Loader; }
+                f.Count++;
+                HashSet<int> here = null;
+                for (int i = 1; i < n; i++)
+                {
+                    if (tags[i] != 1 && tags[i] != 8) continue; // a name, or a text the code uses
+                    long at = BitConverter.ToInt64(slots, i * 8);
+                    if (tags[i] == 8)
+                    {
+                        string text;
+                        if (label == null) continue;
+                        if (!labels.TryGetValue(at, out text))
+                        {
+                            text = view.Symbol(at);
+                            labels[at] = text = text.Length >= 3 && text.Length <= 24 && label.IsMatch(text) ? Regex.Replace(text.ToLowerInvariant(), "[ _-]", "") : null;
+                        }
+                        if (text != null && f.Labels.Count < 30 && !f.Labels.Contains(text)) f.Labels.Add(text);
+                        continue;
+                    }
+                    int id;
+                    if (!known.TryGetValue(at, out id))
+                    {
+                        string text = view.Symbol(at);
+                        if (!wanted.TryGetValue(text, out id)) id = 0;
+                        if (id == 0 && (text.StartsWith("net/minecraft/", StringComparison.Ordinal) || text.StartsWith("Lnet/minecraft/", StringComparison.Ordinal))) id = -1;
+                        known[at] = id;
+                    }
+                    if (id == 0) continue;
+                    if (id < 0) { f.Game = true; continue; }
+                    if (here == null) here = new HashSet<int>();
+                    here.Add(id);
+                }
+                if (here == null) continue;
+                Dictionary<string, bool> did = new Dictionary<string, bool>();
+                foreach (KeyValuePair<string, int[]> act in acts)
+                    if (!did.ContainsKey(act.Key) && Array.TrueForAll(act.Value, here.Contains)) { did[act.Key] = true; int was; f.Acts.TryGetValue(act.Key, out was); f.Acts[act.Key] = was + 1; }
+            }
+
+            List<object> unknown = new List<object>();
+            foreach (Family f in families.Values)
+            {
+                bool apart = game > 0 && f.Game && f.Loader != "" && f.Loader.IndexOf("jdk/internal/loader/", StringComparison.Ordinal) < 0 && f.Loader.IndexOf("sun/misc/Launcher", StringComparison.Ordinal) < 0 && !gameLoaders.ContainsKey(f.Loader);
+                if (!f.Acts.ContainsKey("attack") && f.Labels.Count < 2 && !apart || unknown.Count >= 60) continue;
+                Dictionary<string, object> o = new Dictionary<string, object>();
+                o["name"] = f.Name; o["loader"] = f.Loader; o["count"] = f.Count; o["acts"] = f.Acts; o["labels"] = f.Labels; o["apart"] = apart;
+                unknown.Add(o);
+            }
+            d["families"] = unknown;
+            d["outside"] = ids2; d["outsideCount"] = marked; d["gameClasses"] = game;
+            d["natives"] = natives; d["moved"] = moved;
+            long can = view.Address("JvmtiExport._can_hotswap_or_post_breakpoint");
+            // From Java 24 on this is always on, so there it says nothing. Off in a clean game was checked on 17 and 21.
+            long current = view.Address("JDK_Version._current"), major = view.Address("JDK_Version._major");
+            int java = current > 0 && major >= 0 ? view.Byte(current + major) : 0;
+            d["java"] = java;
+            d["rewritable"] = java >= 17 && java <= 21 && can > 0 && view.Byte(can) == 1;
+            d["deep"] = done && game > 500;
+        }
+
+        // Minecraft has no functions written outside Java, and all of its code runs from Java's own code area.
+        void Patched(IntPtr h, JavaView view, LoadedClass c, long low, long high, Dictionary<long, bool> entries, List<Span> loaded, List<string> natives, List<string> moved)
+        {
+            if (low == 0 || high <= low) return;
+            foreach (MethodAt m in view.Methods(c))
+            {
+                if (m.Native && natives.Count < 20) natives.Add(c.Name + "." + view.NameOf(m));
+                foreach (long to in m.Entries)
+                {
+                    if (to == 0) continue;
+                    bool odd;
+                    if (!entries.TryGetValue(to, out odd))
+                    {
+                        if (to < low || to >= high) odd = true;
+                        else
+                        {
+                            // A redirect is a jump as the very first thing, to somewhere outside that area.
+                            long jump = view.Jump(to);
+                            odd = jump != 0 && (jump < low || jump >= high) && Owner(h, jump, loaded) != "";
+                        }
+                        entries[to] = odd;
+                    }
+                    if (!odd) continue;
+                    if (moved.Count < 20) moved.Add(c.Name + "." + view.NameOf(m));
+                    break;
+                }
+            }
+        }
+    }
+}

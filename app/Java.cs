@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 namespace BountyLens
 {
     sealed class LoadedClass { public string Name, Loader; public long Address; }
+    struct MethodAt { public long Address; public bool Native; public long[] Entries; }
 
     sealed class JavaView
     {
@@ -107,6 +108,70 @@ namespace BountyLens
         }
 
         long F(string name) { long v; return Fields.TryGetValue(name, out v) ? v : -1; }
+        public long Address(string name) { return F(name); }
+        public long Static(string name) { long at = F(name); return at < 0 ? 0 : Long(at); }
+        public int Byte(long at) { return Read(at, word, 1) ? word[0] : -1; }
+
+        // Programs outside Java must ask it for a function or field before they can use it, and Java keeps that on the class.
+        public bool AskedFromOutside(LoadedClass c)
+        {
+            long functions = F("InstanceKlass._methods_jmethod_ids"), fields = F("InstanceKlass._jni_ids");
+            return functions >= 0 && Long(c.Address + functions) != 0 || fields >= 0 && Long(c.Address + fields) != 0;
+        }
+
+        // The names and texts a class uses. Returns how many there are.
+        public int Pool(LoadedClass c, byte[] tags, byte[] slots)
+        {
+            long size, at = F("InstanceKlass._constants"), data = F("Array<u1>._data");
+            if (at < 0 || F("ConstantPool._length") < 0 || F("ConstantPool._tags") < 0 || !Sizes.TryGetValue("ConstantPool", out size)) return 0;
+            long pool = Long(c.Address + at);
+            int n = pool == 0 ? 0 : Int(pool + F("ConstantPool._length"));
+            if (n < 2 || n > 65535) return 0;
+            return Read(Long(pool + F("ConstantPool._tags")) + (data < 0 ? 4 : data), tags, n) && Read(pool + size, slots, n * 8) ? n : 0;
+        }
+
+        public IEnumerable<MethodAt> Methods(LoadedClass c)
+        {
+            long list = F("InstanceKlass._methods") < 0 ? 0 : Long(c.Address + F("InstanceKlass._methods")), start = F("Array<Method*>._data");
+            int n = list == 0 ? 0 : Int(list + Math.Max(0, F("Array<Method*>._length")));
+            if (n <= 0 || n > 65535) yield break;
+            long flags = F("Method._access_flags"), a = F("Method._i2i_entry"), b = F("Method._from_compiled_entry"), e = F("Method._from_interpreted_entry");
+            for (int i = 0; i < n; i++)
+            {
+                long m = Long(list + (start < 0 ? 8 : start) + i * 8);
+                if (m == 0) continue;
+                MethodAt one = new MethodAt();
+                one.Address = m; one.Native = (Int(m + flags) & 0x100) != 0;
+                one.Entries = new long[] { a < 0 ? 0 : Long(m + a), b < 0 ? 0 : Long(m + b), e < 0 ? 0 : Long(m + e) };
+                yield return one;
+            }
+        }
+
+        // The number is read first: every read uses the same small buffer.
+        string Name(long index, long constants)
+        {
+            if (!Sizes.ContainsKey("ConstantPool") || !Read(index, word, 2)) return "";
+            int number = BitConverter.ToUInt16(word, 0);
+            return Symbol(Long(Long(constants) + Sizes["ConstantPool"] + number * 8));
+        }
+
+        public string NameOf(MethodAt m)
+        {
+            long fixedPart = Long(m.Address + F("Method._constMethod"));
+            return Name(fixedPart + F("ConstMethod._name_index"), fixedPart + F("ConstMethod._constants"));
+        }
+
+        // Where the first instruction jumps to, or 0 when it is not a jump.
+        readonly byte[] code = new byte[16];
+        public long Jump(long at)
+        {
+            if (!Read(at, code, 16)) return 0;
+            if (code[0] == 0xE9) return at + 5 + BitConverter.ToInt32(code, 1);
+            if (code[0] == 0x48 && code[1] == 0xB8 && code[10] == 0xFF && code[11] == 0xE0) return BitConverter.ToInt64(code, 2);
+            if (code[0] == 0x49 && code[1] >= 0xB8 && code[1] <= 0xBB && code[10] == 0x41 && code[11] == 0xFF) return BitConverter.ToInt64(code, 2);
+            if (code[0] == 0xFF && code[1] == 0x25) return Long(at + 6 + BitConverter.ToInt32(code, 2));
+            return 0;
+        }
 
         // Which kind of loader this is: "" for Java's own, "?" when it cannot be told.
         string Loader(long data)
@@ -155,7 +220,7 @@ namespace BountyLens
             int n = Int(list + Math.Max(0, F("Array<Method*>._length")));
             if (n <= 0 || n > 65535) yield break;
             long start = F("Array<Method*>._data"); if (start < 0) start = 8;
-            long flags = F("Method._access_flags"), fixedPart = F("Method._constMethod"), constants = F("ConstMethod._constants"), index = F("ConstMethod._name_index"), pool = Sizes.ContainsKey("ConstantPool") ? Sizes["ConstantPool"] : 0;
+            long flags = F("Method._access_flags"), fixedPart = F("Method._constMethod"), constants = F("ConstMethod._constants"), index = F("ConstMethod._name_index");
             for (int i = 0; i < n; i++)
             {
                 long m = Long(list + start + i * 8);
@@ -164,7 +229,7 @@ namespace BountyLens
                 bool first = runner != 0 && !runners.ContainsKey(runner); // only a few dozen different ones exist
                 if (first) runners[runner] = true;
                 if (to == 0 && !first) continue;
-                string name = Read(cm + index, word, 2) ? Symbol(Long(Long(cm + constants) + pool + BitConverter.ToUInt16(word, 0) * 8)) : "";
+                string name = Name(cm + index, cm + constants);
                 if (to != 0) yield return new KeyValuePair<string, long>(c.Name + "." + name, to);
                 if (first) yield return new KeyValuePair<string, long>(c.Name + "." + name, runner);
             }
@@ -233,6 +298,8 @@ namespace BountyLens
                 }
                 // A game that closes or is still starting can give half a list. That must not count as a clean one.
                 d["total"] = all.Count; d["full"] = clock.ElapsedMilliseconds < 15000 && all.Count > 1000;
+                try { Behaviour(h, view, all, loaded, d); }
+                catch (Exception e) { notes.Add("Could not check what the loaded code does: " + e.GetType().Name); }
                 d["cheats"] = cheats; d["features"] = features; d["own"] = own; d["hidden"] = hidden;
             }
             catch (Exception e) { notes.Add("Could not list the classes of the game: " + e.GetType().Name); }

@@ -121,7 +121,8 @@ namespace BountyLens
             foreach (Family f in families.Values)
             {
                 bool apart = game > 0 && f.Game && f.Loader != "" && f.Loader.IndexOf("jdk/internal/loader/", StringComparison.Ordinal) < 0 && f.Loader.IndexOf("sun/misc/Launcher", StringComparison.Ordinal) < 0 && !gameLoaders.ContainsKey(f.Loader);
-                if (!f.Acts.ContainsKey("attack") && f.Labels.Count < 2 && !apart || unknown.Count >= 60) continue;
+                // Ghost clients often only aim and press keys, without an attack of their own.
+                if (!f.Acts.ContainsKey("attack") && !(f.Acts.ContainsKey("click") && f.Acts.ContainsKey("turn")) && f.Labels.Count < 2 && !apart || unknown.Count >= 60) continue;
                 Dictionary<string, object> o = new Dictionary<string, object>();
                 o["name"] = f.Name; o["loader"] = f.Loader; o["count"] = f.Count; o["acts"] = f.Acts; o["labels"] = f.Labels; o["apart"] = apart;
                 unknown.Add(o);

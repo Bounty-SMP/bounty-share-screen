@@ -117,9 +117,16 @@ namespace BountyLens
                     if (!did.ContainsKey(act.Key) && Array.TrueForAll(act.Value, here.Contains)) { did[act.Key] = true; int was; f.Acts.TryGetValue(act.Key, out was); f.Acts[act.Key] = was + 1; }
             }
 
-            List<object> unknown = new List<object>();
+            // Everything that acts on the game must come from some file. The server compares these names with the files the scan found.
+            List<object> unknown = new List<object>(), touching = new List<object>();
             foreach (Family f in families.Values)
             {
+                if (f.Game && f.Acts.Count > 0 && touching.Count < 400)
+                {
+                    Dictionary<string, object> t = new Dictionary<string, object>();
+                    t["name"] = f.Name; t["count"] = f.Count; t["acts"] = new List<string>(f.Acts.Keys);
+                    touching.Add(t);
+                }
                 bool apart = game > 0 && f.Game && f.Loader != "" && f.Loader.IndexOf("jdk/internal/loader/", StringComparison.Ordinal) < 0 && f.Loader.IndexOf("sun/misc/Launcher", StringComparison.Ordinal) < 0 && !gameLoaders.ContainsKey(f.Loader);
                 // Ghost clients often only aim and press keys, without an attack of their own.
                 if (!f.Acts.ContainsKey("attack") && !(f.Acts.ContainsKey("click") && f.Acts.ContainsKey("turn")) && f.Labels.Count < 2 && !apart || unknown.Count >= 60) continue;
@@ -127,7 +134,7 @@ namespace BountyLens
                 o["name"] = f.Name; o["loader"] = f.Loader; o["count"] = f.Count; o["acts"] = f.Acts; o["labels"] = f.Labels; o["apart"] = apart;
                 unknown.Add(o);
             }
-            d["families"] = unknown;
+            d["families"] = unknown; d["touching"] = touching;
             d["outside"] = ids2; d["outsideCount"] = marked; d["gameClasses"] = game;
             d["natives"] = natives; d["moved"] = moved;
             long can = view.Address("JvmtiExport._can_hotswap_or_post_breakpoint");

@@ -472,6 +472,9 @@ namespace BountyLens
             Try("mouse software", delegate
             {
                 MouseScript(Path.Combine(localAppData, "LGHUB\\settings.db"), "Logitech G HUB", found);
+                SavedClicks(Path.Combine(localAppData, "LGHUB\\settings.db"), "\"mouse\"\\s*:\\s*\\{[^{}]*\"isDown\"", "Logitech G HUB", found);
+                foreach (string file in new string[] { "database.db", "database.db-wal" })
+                    if (includeSystem) SavedClicks(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "SteelSeries\\GG\\apps\\engine\\db\\" + file), "\"type\":0,\"page\":(1|9),\"code\":[12],\"extraData\":1", "SteelSeries GG", found);
                 foreach (string file in Walk(Path.Combine(localAppData, "LGHUB\\scripts"), 2, 200)) MouseScript(file, "Logitech G HUB", found);
                 foreach (string file in Walk(Path.Combine(localAppData, "Logitech\\Logitech Gaming Software\\profiles"), 1, 200)) MouseScript(file, "Logitech Gaming Software", found);
                 foreach (string maker in new string[] { "Razer", "Corsair", "SteelSeries" })
@@ -483,6 +486,7 @@ namespace BountyLens
                         if (Path.GetFileName(folder).StartsWith("Bloody", StringComparison.OrdinalIgnoreCase) && Walk(folder, 8, 20000).Exists(delegate(string f) { return Regex.IsMatch(f, "\\.(amc2?|mgn|gmc)$", RegexOptions.IgnoreCase); }))
                             Trace(found, "mousemacro", "Bloody");
             });
+            Try("saved mouse macros", delegate { MacroFolders(includeSystem, found); });
             if (includeSystem) Try("connected hardware", delegate
             {
                 foreach (string bus in new string[] { "USB", "PCI" })
@@ -511,6 +515,12 @@ namespace BountyLens
             if (!File.Exists(file)) return;
             string text = Encoding.UTF8.GetString(Whole(file, 30 << 20));
             if (Regex.IsMatch(text, "Press(AndRelease)?MouseButton\\s*\\(")) Trace(found, "mousescript", maker, 0, Regex.IsMatch(text, "\\b(repeat|while)\\b") && text.IndexOf("Sleep", StringComparison.Ordinal) >= 0 ? "repeats" : "");
+        }
+
+        // A few recorded clicks can be a shortcut; a macro holds many.
+        static void SavedClicks(string file, string pattern, string maker, List<object> found)
+        {
+            if (File.Exists(file) && Regex.Matches(Encoding.UTF8.GetString(Whole(file, 30 << 20)), pattern).Count >= 3) Trace(found, "mousemacro", maker);
         }
 
         static void MouseMacro(string file, string maker, List<object> found)
@@ -635,6 +645,7 @@ namespace BountyLens
                 bool debugged;
                 if (CheckRemoteDebuggerPresent(h, out debugged) && debugged) Trace(found, "debugger", "attached");
                 Try("thread starts", delegate { Detours(h, pid, found); });
+                Try("libraries added later", delegate { LateLibraries(pid, found); });
                 // Asking about some open files can hang, so this part may be left behind.
                 Thread ask = new Thread(delegate() { Try("open files of the game", delegate { OpenHandles(h, pid, found, jars); }); });
                 ask.IsBackground = true;

@@ -95,6 +95,7 @@ namespace BountyLens
             check(0, "processes", nobody, delegate { return Processes(games, needles, gameDirs); });
             check(0, "screens", nobody, delegate { return includeSystem ? Screens(games) : nobody; });
             check(0, "programs", none, delegate { return includeSystem ? RunningMatches() : none; });
+            check(0, "running", nobody, delegate { return includeSystem ? RunningNow(games) : nobody; });
             check(1, "mods", nobody, delegate { return Mods(gameDirs); });
             check(1, "modsModified", 0L, delegate { return ModsModified(gameDirs); });
             check(1, "loggedMods", none, delegate { return LoggedMods(gameDirs); });
@@ -1610,7 +1611,7 @@ namespace BountyLens
                         if (th == IntPtr.Zero) continue;
                         IntPtr entry;
                         if (NtQueryInformationThread(th, 9, out entry, IntPtr.Size, IntPtr.Zero) == 0 && entry != IntPtr.Zero
-                            && VirtualQueryEx(h, entry, out info, size) != IntPtr.Zero && info.Type == 0x20000 && ++rogue <= 10)
+                            && VirtualQueryEx(h, entry, out info, size) != IntPtr.Zero && info.State == 0x1000 && info.Type != 0x1000000 && ++rogue <= 10)
                             found.Add("Thread running from hidden code at 0x" + entry.ToInt64().ToString("x"));
                         CloseHandle(th);
                     }

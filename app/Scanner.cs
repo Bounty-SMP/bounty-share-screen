@@ -420,9 +420,9 @@ namespace BountyLens
                     {
                         string text = r.ReadToEnd();
                         // Meteor addons register themselves with a "meteor" entry point.
-                        if (Regex.IsMatch(text, "\"meteor\"\\s*:\\s*\\[") && ids.Count < 20) ids.Add("meteor-addon");
+                        if (Regex.IsMatch(text, "\"meteor\"\\s*:\\s*\\[") && ids.Count < 200) ids.Add("meteor-addon");
                         Match m = Regex.Match(text, "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
-                        if (m.Success && ids.Count < 20) ids.Add(m.Groups[1].Value);
+                        if (m.Success && ids.Count < 200) ids.Add(m.Groups[1].Value);
                     }
                 }
             }
@@ -453,7 +453,7 @@ namespace BountyLens
             return new List<string>(ids.Keys);
         }
 
-        static void ReadModList(string file, Dictionary<string, bool> ids)
+        static void ReadModList(string file, Dictionary<string, bool> ids, bool ownFile = false)
         {
             using (FileStream raw = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (Stream s = file.EndsWith(".gz") ? (Stream)new GZipStream(raw, CompressionMode.Decompress) : raw)
@@ -467,11 +467,22 @@ namespace BountyLens
                         inList = Regex.IsMatch(line, "^\\[[^\\]]*\\] \\[[^\\]]*INFO\\]:?( \\([^)]*\\))? Loading \\d+ mods:\\s*$");
                     else if (inList && ids.Count < 1000)
                     {
-                        Match m = Regex.Match(line, "^\\s*(?:[|\\\\]-- |- )([a-z][a-z0-9_-]{1,63}) ");
+                        Match m = Regex.Match(line, ownFile ? "^\\s*- ([a-z][a-z0-9_-]{1,63}) " : "^\\s*(?:[|\\\\]-- |- )([a-z][a-z0-9_-]{1,63}) ");
                         if (m.Success) ids[m.Groups[1].Value] = true;
                     }
                 }
             }
+        }
+
+        // The mods the open game says it started with. The server looks for ones whose file is gone.
+        static List<string> Started(string gameDir, int pid)
+        {
+            Dictionary<string, bool> ids = new Dictionary<string, bool>();
+            string log = gameDir == "" ? "" : Path.Combine(gameDir, "logs\\latest.log");
+            DateTime started;
+            using (Process p = Process.GetProcessById(pid)) started = p.StartTime.ToUniversalTime();
+            if (log != "" && File.Exists(log) && File.GetLastWriteTimeUtc(log) >= started && new FileInfo(log).Length < 100000000) ReadModList(log, ids, true);
+            return new List<string>(ids.Keys);
         }
 
         List<string> Versions(List<string> gameDirs)
@@ -777,6 +788,9 @@ namespace BountyLens
                         Dictionary<string, object> d = new Dictionary<string, object>();
                         d["name"] = name;
                         d["path"] = Redact(folder);
+                        long last = 0; // a client saves its settings when the game closes, so this shows when it was last used
+                        foreach (string file in Walk(folder, 2, 400)) try { last = Math.Max(last, Millis(File.GetLastWriteTimeUtc(file))); } catch (IOException) { }
+                        d["time"] = last;
                         result.Add(d);
                     }
             return result;
@@ -1168,6 +1182,8 @@ namespace BountyLens
                     List<object> extra = LaunchJars(cmd);
                     OpenJars(d, extra);
                     d["extraMods"] = extra;
+                    try { d["startedMods"] = Started(gameDir, pid); }
+                    catch (Exception e) { notes.Add("Could not read which mods the game started with: " + e.GetType().Name); }
                     result.Add(d);
                 }
             }

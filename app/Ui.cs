@@ -443,7 +443,7 @@ namespace BountyLens
                     scanner.Content = claim.Content;
                     scanner.DriverNames = claim.Drivers;
                     scanner.CheatIds = claim.CheatIds;
-                    scanner.Scripts = claim.Scripts; scanner.Live = claim.Live; scanner.Traits = claim.Traits; scanner.Devices = claim.Devices;
+                    scanner.Scripts = claim.Scripts; scanner.Live = claim.Live; scanner.Ours = claim.Ours; scanner.Traits = claim.Traits; scanner.Devices = claim.Devices;
                     scanner.Modules = claim.Modules;
                     scanner.Acts = claim.Acts; scanner.Labels = claim.Labels;
                     scanner.Finished = delegate(int part) { job.ReportProgress(part); };

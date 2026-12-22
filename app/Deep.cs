@@ -342,7 +342,7 @@ namespace BountyLens
                 try
                 {
                     string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);
-                    if (rule == "" || rule != "agent" && IsSigned(path)) return;
+                    if (rule == "" || rule != "agent" && (IsSigned(path) || Own(path))) return;
                     Dictionary<string, object> d = new Dictionary<string, object>();
                     d["path"] = Redact(path); d["rule"] = rule;
                     lock (result) if (result.Count < 60) result.Add(d);
@@ -350,6 +350,15 @@ namespace BountyLens
                 catch (Exception) { } // in use, or not a real program
             });
             return result;
+        }
+
+        public string[] Ours = new string[0]; // fingerprints of every version of this app, which looks into the game too
+
+        bool Own(string path)
+        {
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+            using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                return Array.IndexOf(Ours, BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant()) >= 0;
         }
 
         readonly object large = new object();

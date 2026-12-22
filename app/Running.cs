@@ -54,7 +54,7 @@ namespace BountyLens
                     byte[] bytes = Whole(path, 64 << 20);
                     string rule = Rule(bytes, Content);
                     if (rule == "") rule = Rule(bytes, Live);
-                    if (rule != "") Trace(found, "program", Redact(path), 0, rule);
+                    if (rule != "" && !Own(path)) Trace(found, "program", Redact(path), 0, rule);
                     string script = Packed(bytes);
                     if (script == "") return;
                     rule = RunningRule(".ahk", script);

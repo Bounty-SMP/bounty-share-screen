@@ -147,6 +147,7 @@ namespace BountyLens
             result["os"] = Environment.OSVersion.Version.ToString();
             result["now"] = Millis(DateTime.UtcNow); // taken last, so it matches the moment of upload
             if (notLooked > 0) notes.Add(notLooked + " older program files were not looked into (out of time).");
+            result["played"] = played;
             result["notes"] = notes;
             result["gaps"] = gaps;
             Progress("Sending results", 0.96);
@@ -435,6 +436,8 @@ namespace BountyLens
         List<string> LoggedMods(List<string> gameDirs)
         {
             Dictionary<string, bool> ids = new Dictionary<string, bool>();
+            Dictionary<string, object> onServer = new Dictionary<string, object>();
+            int games = 0;
             foreach (string root in GameRoots(gameDirs))
             {
                 string logs = Path.Combine(root, "logs");
@@ -446,15 +449,35 @@ namespace BountyLens
                         if ((f.Name == "latest.log" || f.Name.EndsWith(".log.gz")) && f.Length < 20000000 && f.LastWriteTimeUtc > DateTime.UtcNow.AddDays(-14))
                             files.Add(f);
                     files.Sort(delegate(FileInfo x, FileInfo y) { return y.LastWriteTimeUtc.CompareTo(x.LastWriteTimeUtc); });
-                    for (int i = 0; i < files.Count && i < 15; i++) ReadModList(files[i].FullName, ids);
+                    for (int i = 0; i < files.Count && i < 40; i++)
+                    {
+                        // One log is one game. Only whether it joined this server is kept, never the name of another one.
+                        Dictionary<string, bool> one = new Dictionary<string, bool>();
+                        bool here = ReadModList(files[i].FullName, one, false, Servers);
+                        if (i < 15 || here) foreach (string id in one.Keys) if (ids.Count < 1000) ids[id] = true;
+                        if (!here) continue;
+                        games++;
+                        // Old logs are packed at the next start, so their name has the right day and their file time does not.
+                        DateTime day;
+                        long time = files[i].Name.Length > 10 && DateTime.TryParseExact(files[i].Name.Substring(0, 10), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal | System.Globalization.DateTimeStyles.AdjustToUniversal, out day) ? Millis(day) : Millis(files[i].LastWriteTimeUtc);
+                        foreach (string id in one.Keys)
+                            if (onServer.ContainsKey(id) ? (long)onServer[id] < time : onServer.Count < 1500) onServer[id] = time;
+                    }
                 }
                 catch (Exception e) { notes.Add("Could not read game logs: " + e.GetType().Name); }
             }
+            played = new Dictionary<string, object>();
+            played["games"] = games; played["mods"] = onServer;
             return new List<string>(ids.Keys);
         }
 
-        static void ReadModList(string file, Dictionary<string, bool> ids, bool ownFile = false)
+        public string[] Servers = new string[0]; // addresses of the server that asked
+        Dictionary<string, object> played = new Dictionary<string, object>();
+
+        // Also says whether that game joined the server. Chat lines have [CHAT] in front, so nobody can fake one in chat.
+        static bool ReadModList(string file, Dictionary<string, bool> ids, bool ownFile = false, string[] servers = null)
         {
+            bool joined = false;
             using (FileStream raw = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (Stream s = file.EndsWith(".gz") ? (Stream)new GZipStream(raw, CompressionMode.Decompress) : raw)
             using (StreamReader r = new StreamReader(s))
@@ -463,6 +486,11 @@ namespace BountyLens
                 string line;
                 for (int n = 0; n < 200000 && (line = r.ReadLine()) != null; n++)
                 {
+                    if (!joined && servers != null && line.IndexOf("Connecting to ", StringComparison.Ordinal) > 0)
+                    {
+                        Match to = Regex.Match(line, "^\\[[^\\]]*\\] \\[[^\\]]*INFO\\]:?(?: [\\[(][A-Za-z0-9_.$/]*[\\])]:?)? Connecting to ([^\\s,]{1,100}), \\d+\\s*$");
+                        foreach (string server in servers) if (to.Success && !line.Contains("[CHAT]") && Regex.IsMatch(to.Groups[1].Value, server, RegexOptions.IgnoreCase)) joined = true;
+                    }
                     if (line.StartsWith("["))
                         inList = Regex.IsMatch(line, "^\\[[^\\]]*\\] \\[[^\\]]*INFO\\]:?( \\([^)]*\\))? Loading \\d+ mods:\\s*$");
                     else if (inList && ids.Count < 1000)
@@ -472,6 +500,7 @@ namespace BountyLens
                     }
                 }
             }
+            return joined;
         }
 
         // The mods the open game says it started with. The server looks for ones whose file is gone.

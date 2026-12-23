@@ -238,10 +238,10 @@ namespace BountyLens
                     try
                     {
                         // A file that was changed after the start is not what the game has loaded.
-                        bool changed = started == 0 || Millis(File.GetLastWriteTimeUtc(jar.Key)) > started || Millis(File.GetCreationTimeUtc(jar.Key)) > started;
+                        bool changed = started == 0 || Millis(File.GetLastWriteTimeUtc(Long(jar.Key))) > started || Millis(File.GetCreationTimeUtc(Long(jar.Key))) > started;
                         foreach (string f in folders) { seen[f] = true; if (changed) skip[f] = true; }
                         if (changed) continue;
-                        using (FileStream s = new FileStream(jar.Key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (FileStream s = new FileStream(Long(jar.Key), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                         using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read)) Cross(zip, folders, left, 0);
                     }
                     catch (Exception) { foreach (string f in folders) skip[f] = true; }

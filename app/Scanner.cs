@@ -252,9 +252,9 @@ namespace BountyLens
                 Path.Combine(appData, "PolyMC\\instances"), Path.Combine(appData, "MultiMC\\instances"), Path.Combine(profile, "Downloads\\MultiMC\\instances"),
                 Path.Combine(appData, "ATLauncher\\instances"), Path.Combine(appData, "gdlauncher_next\\instances"), Path.Combine(appData, "gdlauncher_carbon\\data\\instances"),
                 Path.Combine(appData, ".technic\\modpacks"), Path.Combine(localAppData, ".ftba\\instances"), Path.Combine(appData, ".minecraft\\versions"),
-                Path.Combine(appData, ".minecraft\\home"), Path.Combine(profile, ".lunarclient\\offline"), Path.Combine(profile, ".lunarclient\\profiles")
+                Path.Combine(appData, ".minecraft\\home"), Path.Combine(appData, "Polyfrost\\OneClient\\clusters"), Path.Combine(appData, "OneLauncher\\clusters"), Path.Combine(profile, ".lunarclient\\offline"), Path.Combine(profile, ".lunarclient\\profiles")
             };
-            foreach (string own in new string[] { ".tlauncher\\legacy\\Minecraft\\game", ".sklauncher", ".feather", "Badlion Client", "LabyMod" }) roots.Add(Path.Combine(appData, own));
+            foreach (string own in new string[] { ".tlauncher\\legacy\\Minecraft\\game", ".sklauncher", ".feather", ".dawn", "Polyfrost\\OneClient", "Badlion Client", "LabyMod" }) roots.Add(Path.Combine(appData, own));
             foreach (string c in containers)
             {
                 foreach (string d in SafeDirs(c))
@@ -281,10 +281,37 @@ namespace BountyLens
             return folders;
         }
 
+        List<string> OwnMods(string folder, int depth)
+        {
+            List<string> found = new List<string>();
+            foreach (string d in SafeDirs(folder))
+                if (Regex.IsMatch(Path.GetFileName(d), "^([a-z]+-)?mods$", RegexOptions.IgnoreCase)) found.Add(d);
+                else if (depth < 4 && !Regex.IsMatch(Path.GetFileName(d), "^(java-runtimes|assets|natives.*|libraries|saves|logs|agents)$", RegexOptions.IgnoreCase)) found.AddRange(OwnMods(d, depth + 1));
+            return found;
+        }
+
+        // Older Windows calls stop at 260 letters. With this in front of the path they do not.
+        internal static string Long(string path)
+        {
+            return path.Length >= 248 && path.Length > 2 && path[1] == ':' ? "\\\\?\\" + path : path;
+        }
+
+        static string Short(string path) { return path.StartsWith("\\\\?\\") ? path.Substring(4) : path; }
+
+        internal static void LongPaths()
+        {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+        }
+
         List<object> Mods(List<string> gameDirs)
         {
             List<string> files = new List<string>();
             foreach (string folder in ModFolders(gameDirs)) files.AddRange(Programs(folder, 2, 4000, false));
+            // These launchers keep mods in folders of their own, sorted by game version.
+            foreach (string launcher in new string[] { ".feather", ".dawn" })
+                foreach (string folder in OwnMods(Path.Combine(appData, launcher), 0))
+                    foreach (string file in Programs(folder, 6, 2000, false)) if (!files.Contains(file)) files.Add(file);
             if (files.Count > 8000) { gaps.Add("Too many mod files; some were not checked."); files.RemoveRange(8000, files.Count - 8000); }
             object[] read = new object[files.Count];
             Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(int i)
@@ -296,7 +323,7 @@ namespace BountyLens
                     if (!jar && !LooksLikeJar(file)) return;
                     Dictionary<string, object> d = ReadJar(file);
                     d["disguised"] = !jar;
-                    d["hidden"] = (File.GetAttributes(file) & FileAttributes.Hidden) != 0;
+                    d["hidden"] = (File.GetAttributes(Long(file)) & FileAttributes.Hidden) != 0;
                     read[i] = d;
                 }
                 catch (Exception e) { gaps.Add("Could not read " + Redact(file) + ": " + e.GetType().Name); }
@@ -325,7 +352,7 @@ namespace BountyLens
             int mixins = 0;
             Saved saved = new Saved();
             byte[] buffer = new byte[65536];
-            using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
+            using (FileStream s = new FileStream(Long(file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
             {
                 Stream whole = s;
                 if (s.Length < 12 << 20) // one read of the disk serves both the fingerprint and the contents
@@ -396,7 +423,7 @@ namespace BountyLens
             d["whole"] = new List<string>(saved.Whole.Keys);
             if (codeClock.ElapsedMilliseconds > CodeTime) System.Threading.Interlocked.Increment(ref codeLate);
             jarFolders[file] = packages;
-            d["late"] = newest == DateTime.MinValue ? 0 : (int)Math.Max(0, (newest - File.GetLastWriteTimeUtc(file)).TotalDays); // a file cannot be older than what is inside it
+            d["late"] = newest == DateTime.MinValue ? 0 : (int)Math.Max(0, (newest - File.GetLastWriteTimeUtc(Long(file))).TotalDays); // a file cannot be older than what is inside it
             d["scrambled"] = classes == 0 ? 0 : (double)scrambled / classes;
             return d;
         }
@@ -1862,9 +1889,9 @@ namespace BountyLens
                 KeyValuePair<string, int> item = queue.Dequeue();
                 try
                 {
-                    foreach (string f in Directory.GetFiles(item.Key))
+                    foreach (string at in Directory.GetFiles(Long(item.Key)))
                     {
-                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        string f = Short(at), ext = Path.GetExtension(f).ToLowerInvariant();
                         if (!onlyPrograms || ext == ".jar" || ext == ".exe") result.Add(f);
                         if (result.Count >= cap) break;
                     }
@@ -1879,7 +1906,7 @@ namespace BountyLens
 
         static string[] SafeDirs(string path)
         {
-            try { return Directory.Exists(path) ? Directory.GetDirectories(path) : new string[0]; }
+            try { return Directory.Exists(Long(path)) ? Array.ConvertAll(Directory.GetDirectories(Long(path)), new Converter<string, string>(Short)) : new string[0]; }
             catch (IOException) { return new string[0]; }
             catch (UnauthorizedAccessException) { return new string[0]; }
         }

@@ -788,7 +788,7 @@ namespace BountyLens
             {
                 string path = Redact(file);
                 if (known.ContainsKey(path) || mods != null && path.StartsWith(mods, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!File.Exists(file)) { Trace(around, "openedgone", path); continue; }
+                if (!File.Exists(Long(file))) { Trace(around, "openedgone", path); continue; }
                 if (Regex.IsMatch(path, "\\\\(temp|downloads|desktop|\\$recycle\\.bin)\\\\", RegexOptions.IgnoreCase)) Trace(around, "openedjar", path);
                 if (extra.Count < 800)
                     try { extra.Add(ReadJar(file)); } catch (IOException) { } catch (UnauthorizedAccessException) { }

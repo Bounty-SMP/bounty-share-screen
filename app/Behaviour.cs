@@ -66,6 +66,9 @@ namespace BountyLens
             long low = view.Static("CodeCache._low_bound"), high = view.Static("CodeCache._high_bound");
             bool done = true;
             Dictionary<string, List<string>> acting = new Dictionary<string, List<string>>();
+            Dictionary<string, string> merged = new Dictionary<string, string>();
+            Dictionary<long, string> dotted = new Dictionary<long, string>();
+            long marker = 0;
             byte[] tags = new byte[65536], slots = new byte[65536 * 8];
             foreach (LoadedClass c in all)
             {
@@ -74,6 +77,7 @@ namespace BountyLens
                 {
                     if (!GameStart.IsMatch(c.Name) && view.AskedFromOutside(c)) { marked++; if (ids2.Count < 40) ids2.Add(c.Name); }
                     Patched(h, view, c, low, high, entries, loaded, natives, moved);
+                    Merged(view, c, tags, slots, dotted, ref marker, merged);
                     continue;
                 }
                 if (JavasOwn.IsMatch(c.Name)) continue;
@@ -163,7 +167,44 @@ namespace BountyLens
             d["java"] = java;
             d["rewritable"] = java >= 17 && java <= 21 && can > 0 && view.Byte(can) == 1;
             d["deep"] = done && game > 500;
+            if (done && game > 500) d["merged"] = merged;
             if (done && game > 500) d["acting"] = acting; // compared with the mod files at the end, never sent
+        }
+
+        // A mod changes Minecraft by having its code merged into Minecraft's own classes. The loader writes down next to each piece where it came from.
+        // That note stays for as long as the game runs, also when the mod deletes its file or leaves the list of mods.
+        const string MergedMark = "Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;";
+        static readonly Regex SourceFile = new Regex("\\.(java|kt|scala|groovy|class|json)$"); // the name of the file the code was written in
+        static readonly Regex DottedName = new Regex("^[A-Za-z_][\\w$]*(\\.[A-Za-z_$][\\w$]*)+$", RegexOptions.CultureInvariant);
+
+        static void Merged(JavaView view, LoadedClass c, byte[] tags, byte[] slots, Dictionary<long, string> dotted, ref long marker, Dictionary<string, string> merged)
+        {
+            int n = view.Pool(c, tags, slots);
+            bool has = false;
+            for (int i = 1; i < n && !has; i++)
+            {
+                if (tags[i] != 1) continue;
+                long at = BitConverter.ToInt64(slots, i * 8);
+                if (marker == 0 && !dotted.ContainsKey(at))
+                {
+                    string text = view.Symbol(at);
+                    dotted[at] = text.Length < 200 && DottedName.IsMatch(text) ? text : null;
+                    if (text == MergedMark) marker = at;
+                }
+                has = marker != 0 && at == marker;
+            }
+            if (!has) return;
+            HashSet<long> texts = new HashSet<long>(); // what the code itself says, like setting names
+            for (int i = 1; i < n; i++) if (tags[i] == 8) texts.Add(BitConverter.ToInt64(slots, i * 8));
+            for (int i = 1; i < n; i++)
+            {
+                if (tags[i] != 1) continue;
+                long at = BitConverter.ToInt64(slots, i * 8);
+                if (texts.Contains(at)) continue;
+                string text;
+                if (!dotted.TryGetValue(at, out text)) { text = view.Symbol(at); dotted[at] = text = text.Length < 200 && DottedName.IsMatch(text) ? text : null; }
+                if (text != null && !SourceFile.IsMatch(text) && merged.Count < 12000 && !merged.ContainsKey(text)) merged[text] = c.Name;
+            }
         }
 
         // Minecraft has no functions written outside Java, and all of its code runs from Java's own code area.

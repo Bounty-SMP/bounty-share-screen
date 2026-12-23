@@ -139,6 +139,8 @@ namespace BountyLens
             });
             for (int i = 0; i < 4; i++) if (System.Threading.Interlocked.Decrement(ref left[i]) == 0) Finished(i);
             Task.WaitAll(all.ToArray());
+            try { Unfiled((List<object>)result["processes"]); }
+            catch (Exception e) { notes.Add("Could not compare the changes to Minecraft with the mod files: " + e.GetType().Name); }
             try { Hiding((List<object>)result["processes"]); }
             catch (Exception e) { notes.Add("Could not compare the loaded code with the mod files: " + e.GetType().Name); }
             if (codeLate > 0) notes.Add("The code of " + codeLate + " mod files was not looked into (out of time).");
@@ -151,7 +153,7 @@ namespace BountyLens
             result["os"] = Environment.OSVersion.Version.ToString();
             result["now"] = Millis(DateTime.UtcNow); // taken last, so it matches the moment of upload
             if (notLooked > 0) notes.Add(notLooked + " older program files were not looked into (out of time).");
-            result["played"] = played;
+            result["played"] = played; result["missingLogs"] = missingLogs;
             result["notes"] = notes;
             result["gaps"] = gaps;
             Progress("Sending results", 0.96);
@@ -377,7 +379,7 @@ namespace BountyLens
                             if (natives.Count < 10 && Regex.IsMatch(name, "\\.(dll|exe|bat|ps1|vbs)$", RegexOptions.IgnoreCase)) natives.Add(name.Length > 80 ? name.Substring(0, 80) : name);
                             if (name.EndsWith(".class", StringComparison.Ordinal))
                             {
-                                if (Traits.Length > 0 && e.Length < 60000 && mixins < 150 && traits.Count < 5 && e.FullName.IndexOf("mixin", StringComparison.OrdinalIgnoreCase) >= 0)
+                                if ((codeClock.ElapsedMilliseconds > CodeTime || saved.Mixins == 0) && Traits.Length > 0 && e.Length < 60000 && mixins < 150 && traits.Count < 5 && e.FullName.IndexOf("mixin", StringComparison.OrdinalIgnoreCase) >= 0)
                                 {
                                     mixins++;
                                     using (MemoryStream copy = new MemoryStream((int)e.Length))
@@ -418,11 +420,12 @@ namespace BountyLens
             d["lookalike"] = lookalike;
             d["marks"] = marks;
             d["natives"] = natives;
+            foreach (string t in saved.Traits) if (!traits.Contains(t)) traits.Add(t);
             d["traits"] = traits;
             d["does"] = Worth(saved);
             d["whole"] = new List<string>(saved.Whole.Keys);
             if (codeClock.ElapsedMilliseconds > CodeTime) System.Threading.Interlocked.Increment(ref codeLate);
-            jarFolders[file] = packages;
+            jarFolders[file] = packages; jarNames[file] = saved.Names.ToArray();
             d["late"] = newest == DateTime.MinValue ? 0 : (int)Math.Max(0, (newest - File.GetLastWriteTimeUtc(Long(file))).TotalDays); // a file cannot be older than what is inside it
             d["scrambled"] = classes == 0 ? 0 : (double)scrambled / classes;
             return d;
@@ -434,6 +437,7 @@ namespace BountyLens
             {
                 if (e.FullName.EndsWith(".class"))
                 {
+                    if (saved.Names.Count < 200000) saved.Names.Add(NameNumber(e.FullName, e.FullName.Length - 6));
                     CodeEntry(e, saved, ref buffer);
                     if (wanted != null && modules.Count < 40 && e.Name.Length > 6)
                     {
@@ -476,12 +480,14 @@ namespace BountyLens
             Dictionary<string, bool> ids = new Dictionary<string, bool>();
             Dictionary<string, object> onServer = new Dictionary<string, object>();
             int games = 0;
+            HashSet<string> looked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string root in GameRoots(gameDirs))
             {
                 string logs = Path.Combine(root, "logs");
-                if (!Directory.Exists(logs)) continue;
+                if (!looked.Add(logs) || !Directory.Exists(logs)) continue;
                 try
                 {
+                    MissingLogs(logs);
                     List<FileInfo> files = new List<FileInfo>();
                     foreach (FileInfo f in new DirectoryInfo(logs).GetFiles())
                         if ((f.Name == "latest.log" || f.Name.EndsWith(".log.gz")) && f.Length < 20000000 && f.LastWriteTimeUtc > DateTime.UtcNow.AddDays(-14))
@@ -509,11 +515,50 @@ namespace BountyLens
             return new List<string>(ids.Keys);
         }
 
+        // Minecraft numbers the logs of a day 1, 2, 3 without a break. A number that is not there was removed by hand.
+        void MissingLogs(string folder)
+        {
+            Dictionary<string, HashSet<int>> days = new Dictionary<string, HashSet<int>>();
+            foreach (string f in Directory.GetFiles(folder, "*.log.gz"))
+            {
+                Match m = Regex.Match(Path.GetFileName(f), "^(\\d{4}-\\d\\d-\\d\\d)-(\\d{1,3})\\.log\\.gz$");
+                if (!m.Success) continue;
+                HashSet<int> numbers;
+                if (!days.TryGetValue(m.Groups[1].Value, out numbers)) days[m.Groups[1].Value] = numbers = new HashSet<int>();
+                numbers.Add(int.Parse(m.Groups[2].Value));
+            }
+            foreach (KeyValuePair<string, HashSet<int>> day in days)
+            {
+                DateTime date;
+                if (!DateTime.TryParseExact(day.Key, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out date) || date < DateTime.Now.AddDays(-15)) continue;
+                int most = 0;
+                foreach (int n in day.Value) most = Math.Max(most, n);
+                int gone = most - day.Value.Count;
+                if (gone <= 0 || missingLogs.Count >= 20) continue;
+                Dictionary<string, object> o = new Dictionary<string, object>();
+                o["day"] = day.Key; o["gone"] = gone; o["of"] = most;
+                missingLogs.Add(o);
+            }
+        }
+        readonly List<object> missingLogs = new List<object>();
+
+        // An error in the game lists the code that was running. Code that was injected is in there too, while it is in no list of mods.
+        static readonly Regex ErrorLine = new Regex("^\\s+at (?:[\\w.-]*//)?([\\w$]+(?:\\.[\\w$]+)+)\\.[\\w$<>]+\\(", RegexOptions.CultureInvariant);
+        string CheatCode(string line)
+        {
+            Match m = ErrorLine.Match(line);
+            if (!m.Success) return null;
+            string path = m.Groups[1].Value.Replace('.', '/');
+            if (path.StartsWith("net/minecraft/", StringComparison.Ordinal) || path.StartsWith("java", StringComparison.Ordinal)) return null;
+            foreach (string id in CheatIds) if (id.IndexOf('/') > 0 && path.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)) return id;
+            return null;
+        }
+
         public string[] Servers = new string[0]; // addresses of the server that asked
         Dictionary<string, object> played = new Dictionary<string, object>();
 
         // Also says whether that game joined the server. Chat lines have [CHAT] in front, so nobody can fake one in chat.
-        static bool ReadModList(string file, Dictionary<string, bool> ids, bool ownFile = false, string[] servers = null)
+        bool ReadModList(string file, Dictionary<string, bool> ids, bool ownFile = false, string[] servers = null)
         {
             bool joined = false;
             using (FileStream raw = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -529,6 +574,12 @@ namespace BountyLens
                         Match to = Regex.Match(line, "^\\[[^\\]]*\\] \\[[^\\]]*INFO\\]:?(?: [\\[(][A-Za-z0-9_.$/]*[\\])]:?)? Connecting to ([^\\s,]{1,100}), \\d+\\s*$");
                         foreach (string server in servers) if (to.Success && !line.Contains("[CHAT]") && Regex.IsMatch(to.Groups[1].Value, server, RegexOptions.IgnoreCase)) joined = true;
                     }
+                    if (!ownFile && line.Length > 8 && line.Length < 400 && (line[0] == '\t' || line[0] == ' ') && line.IndexOf("at ", 0, 8, StringComparison.Ordinal) > 0)
+                    {
+                        string code = CheatCode(line);
+                        if (code != null) ids["code:" + code] = true;
+                        continue;
+                    }
                     if (line.StartsWith("["))
                         inList = Regex.IsMatch(line, "^\\[[^\\]]*\\] \\[[^\\]]*INFO\\]:?( \\([^)]*\\))? Loading \\d+ mods:\\s*$");
                     else if (inList && ids.Count < 1000)
@@ -542,7 +593,7 @@ namespace BountyLens
         }
 
         // The mods the open game says it started with. The server looks for ones whose file is gone.
-        static List<string> Started(string gameDir, int pid)
+        List<string> Started(string gameDir, int pid)
         {
             Dictionary<string, bool> ids = new Dictionary<string, bool>();
             string log = gameDir == "" ? "" : Path.Combine(gameDir, "logs\\latest.log");

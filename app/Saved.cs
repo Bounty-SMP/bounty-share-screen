@@ -21,11 +21,13 @@ namespace BountyLens
             public List<KeyValuePair<string, int[]>> Acts = new List<KeyValuePair<string, int[]>>(), Whole = new List<KeyValuePair<string, int[]>>();
             public ConcurrentDictionary<ulong, string> Labels = new ConcurrentDictionary<ulong, string>();
             public Regex Label;
-            public int Longest;
+            public int Longest, Mixin; // Mixin: the mark on code that changes Minecraft itself
 
             public Wanted(string[] acts, string[] whole, string labels)
             {
                 Add(acts, Acts); Add(whole, Whole);
+                List<KeyValuePair<string, int[]>> one = new List<KeyValuePair<string, int[]>>();
+                Add(new string[] { "mixin=Lorg/spongepowered/asm/mixin/Mixin;" }, one); Mixin = one[0].Value[0];
                 Label = labels.Length == 0 ? null : new Regex(labels, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             }
             void Add(string[] rules, List<KeyValuePair<string, int[]>> to)
@@ -60,6 +62,8 @@ namespace BountyLens
             public Dictionary<string, Family> Families = new Dictionary<string, Family>();
             public Dictionary<string, bool> Whole = new Dictionary<string, bool>();
             public long Bytes;
+            public List<string> Traits = new List<string>(); public int Mixins;
+            public List<ulong> Names = new List<ulong>(); // every class in the file, as a number
         }
 
         Wanted wantedCode;
@@ -142,6 +146,19 @@ namespace BountyLens
                     if (label != "") { if (labels == null) labels = new List<string>(); labels.Add(label); }
                 }
             if (here != null) foreach (KeyValuePair<string, int[]> act in w.Whole) if (Array.TrueForAll(act.Value, here.Contains)) saved.Whole[act.Key] = true;
+            if (here != null && here.Contains(w.Mixin))
+            {
+                // Its folder can have any name, and it can sit in a jar inside the jar.
+                if (Traits.Length > 0 && size < 60000 && saved.Mixins++ < 400 && saved.Traits.Count < 5)
+                {
+                    byte[] own = new byte[size];
+                    Buffer.BlockCopy(b, 0, own, 0, size);
+                    string trait = Rule(own, Traits);
+                    if (trait != "" && !saved.Traits.Contains(trait)) saved.Traits.Add(trait);
+                }
+                here.Remove(w.Mixin);
+                if (here.Count == 0) here = null;
+            }
             if (here == null && labels == null && !game) return;
             string maker = FamilyOf(name);
             Family f;
@@ -198,6 +215,60 @@ namespace BountyLens
         readonly ConcurrentDictionary<string, Dictionary<string, bool>> jarFolders = new ConcurrentDictionary<string, Dictionary<string, bool>>(StringComparer.OrdinalIgnoreCase);
         // Java and mod loaders make small classes while the game runs. Those are in no file by design.
         static readonly Regex MadeWhileRunning = new Regex("\\$\\$|\\$Proxy|Lambda|/0x|\\+0x|LambdaForm|Accessor\\d+$|EventHandler_|ASMEvent|mixinextras|/synthetic/|_\\$|\\$Generated", RegexOptions.CultureInvariant);
+
+        readonly ConcurrentDictionary<string, ulong[]> jarNames = new ConcurrentDictionary<string, ulong[]>(StringComparer.OrdinalIgnoreCase);
+        static ulong NameNumber(string name, int length)
+        {
+            ulong h = 14695981039346656037;
+            for (int i = 0; i < length; i++) h = (h ^ (name[i] == '.' ? '/' : name[i])) * 1099511628211;
+            return h;
+        }
+
+        // Which pieces of code were merged into Minecraft while no file on this PC has them.
+        void Unfiled(List<object> processes)
+        {
+            foreach (object one in processes)
+            {
+                Dictionary<string, object> p = (Dictionary<string, object>)one, classes = p.ContainsKey("classes") ? p["classes"] as Dictionary<string, object> : null;
+                object kept;
+                if (classes == null || !classes.TryGetValue("merged", out kept)) continue;
+                classes.Remove("merged");
+                Dictionary<string, string> merged = (Dictionary<string, string>)kept;
+                long started = p.ContainsKey("started") ? (long)p["started"] : 0;
+                Dictionary<ulong, string> left = new Dictionary<ulong, string>();
+                List<string> cheats = new List<string>();
+                foreach (string name in merged.Keys)
+                {
+                    string path = name.Replace('.', '/');
+                    if (cheats.Count < 20) foreach (string id in CheatIds) if (id.IndexOf('/') > 0 && path.StartsWith(id + "/", StringComparison.OrdinalIgnoreCase)) { cheats.Add(path); break; }
+                    if (!MadeWhileRunning.IsMatch(path)) left[NameNumber(path, path.Length)] = path;
+                }
+                int all = left.Count;
+                foreach (ulong[] names in jarNames.Values) foreach (ulong n in names) if (left.Count > 0) left.Remove(n);
+                // A file that was replaced after the start is another version than the one in the game.
+                HashSet<string> changed = new HashSet<string>();
+                if (left.Count > 0)
+                    foreach (KeyValuePair<string, Dictionary<string, bool>> jar in jarFolders)
+                    {
+                        bool later = true;
+                        try { later = started == 0 || Millis(File.GetLastWriteTimeUtc(Long(jar.Key))) > started || Millis(File.GetCreationTimeUtc(Long(jar.Key))) > started; }
+                        catch (Exception) { }
+                        if (later) foreach (string f in jar.Value.Keys) changed.Add(f);
+                    }
+                List<object> lost = new List<object>();
+                int count = 0;
+                foreach (string path in left.Values)
+                {
+                    if (changed.Contains(Folder(path, 3))) continue;
+                    count++;
+                    if (lost.Count >= 40) continue;
+                    Dictionary<string, object> o = new Dictionary<string, object>();
+                    o["name"] = path; o["into"] = merged[path.Replace('/', '.')];
+                    lost.Add(o);
+                }
+                p["merged"] = all; p["unfiled"] = lost; p["unfiledCount"] = count; p["mergedCheats"] = cheats;
+            }
+        }
 
         static string Folder(string name, int depth)
         {

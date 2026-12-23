@@ -139,6 +139,10 @@ namespace BountyLens
             });
             for (int i = 0; i < 4; i++) if (System.Threading.Interlocked.Decrement(ref left[i]) == 0) Finished(i);
             Task.WaitAll(all.ToArray());
+            try { Hiding((List<object>)result["processes"]); }
+            catch (Exception e) { notes.Add("Could not compare the loaded code with the mod files: " + e.GetType().Name); }
+            if (codeLate > 0) notes.Add("The code of " + codeLate + " mod files was not looked into (out of time).");
+            result["looseMods"] = looseMods;
 
             result["deletedAt"] = deletedAt;
             result["binChanged"] = binChanged;
@@ -319,6 +323,8 @@ namespace BountyLens
             List<string> natives = new List<string>(), traits = new List<string>();
             DateTime newest = DateTime.MinValue;
             int mixins = 0;
+            Saved saved = new Saved();
+            byte[] buffer = new byte[65536];
             using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
             {
                 Stream whole = s;
@@ -335,7 +341,7 @@ namespace BountyLens
                 {
                     using (ZipArchive zip = new ZipArchive(whole, ZipArchiveMode.Read))
                     {
-                        ReadEntries(zip, ids, packages, 0, wanted, modules);
+                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer);
                         foreach (ZipArchiveEntry e in zip.Entries)
                         {
                             string name = e.Name;
@@ -386,17 +392,22 @@ namespace BountyLens
             d["marks"] = marks;
             d["natives"] = natives;
             d["traits"] = traits;
+            d["does"] = Worth(saved);
+            d["whole"] = new List<string>(saved.Whole.Keys);
+            if (codeClock.ElapsedMilliseconds > CodeTime) System.Threading.Interlocked.Increment(ref codeLate);
+            jarFolders[file] = packages;
             d["late"] = newest == DateTime.MinValue ? 0 : (int)Math.Max(0, (newest - File.GetLastWriteTimeUtc(file)).TotalDays); // a file cannot be older than what is inside it
             d["scrambled"] = classes == 0 ? 0 : (double)scrambled / classes;
             return d;
         }
 
-        static void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules)
+        void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer)
         {
             foreach (ZipArchiveEntry e in zip.Entries)
             {
                 if (e.FullName.EndsWith(".class"))
                 {
+                    CodeEntry(e, saved, ref buffer);
                     if (wanted != null && modules.Count < 40 && e.Name.Length > 6)
                     {
                         string simple = e.Name.Substring(0, e.Name.Length - 6).Split('$')[0];
@@ -408,11 +419,11 @@ namespace BountyLens
                 }
                 else if (level < 2 && e.FullName.StartsWith("META-INF/") && e.FullName.EndsWith(".jar") && e.Length < 20000000)
                 {
-                    using (MemoryStream copy = new MemoryStream())
+                    using (MemoryStream copy = new MemoryStream((int)e.Length))
                     {
                         using (Stream inner = e.Open()) inner.CopyTo(copy);
                         copy.Position = 0;
-                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules);
+                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer);
                     }
                 }
                 else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)

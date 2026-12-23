@@ -17,6 +17,7 @@ namespace BountyLens
             public string Name, Loader; public int Count; public bool Game;
             public Dictionary<string, int> Acts = new Dictionary<string, int>();
             public List<string> Labels = new List<string>();
+            public Dictionary<string, Family> Parts = new Dictionary<string, Family>(); // the mods of one maker, one by one
         }
 
         // The game's own code. Without a mod loader its classes have names of a few letters and no folder.
@@ -64,6 +65,7 @@ namespace BountyLens
             Dictionary<long, bool> entries = new Dictionary<long, bool>();
             long low = view.Static("CodeCache._low_bound"), high = view.Static("CodeCache._high_bound");
             bool done = true;
+            Dictionary<string, List<string>> acting = new Dictionary<string, List<string>>();
             byte[] tags = new byte[65536], slots = new byte[65536 * 8];
             foreach (LoadedClass c in all)
             {
@@ -81,6 +83,9 @@ namespace BountyLens
                 string name = FamilyOf(c.Name), key = name + "|" + c.Loader;
                 if (!families.TryGetValue(key, out f)) { families[key] = f = new Family(); f.Name = name; f.Loader = c.Loader; }
                 f.Count++;
+                Family part;
+                string partName = Folder(c.Name, name.Split('/').Length + 1);
+                if (!f.Parts.TryGetValue(partName, out part)) { part = new Family(); part.Name = partName; if (f.Parts.Count < 300) f.Parts[partName] = part; }
                 HashSet<int> here = null;
                 for (int i = 1; i < n; i++)
                 {
@@ -96,6 +101,7 @@ namespace BountyLens
                             labels[at] = text = text.Length >= 3 && text.Length <= 24 && label.IsMatch(text) ? Regex.Replace(text.ToLowerInvariant(), "[ _-]", "") : null;
                         }
                         if (text != null && f.Labels.Count < 30 && !f.Labels.Contains(text)) f.Labels.Add(text);
+                        if (text != null && part.Labels.Count < 30 && !part.Labels.Contains(text)) part.Labels.Add(text);
                         continue;
                     }
                     int id;
@@ -114,7 +120,8 @@ namespace BountyLens
                 if (here == null) continue;
                 Dictionary<string, bool> did = new Dictionary<string, bool>();
                 foreach (KeyValuePair<string, int[]> act in acts)
-                    if (!did.ContainsKey(act.Key) && Array.TrueForAll(act.Value, here.Contains)) { did[act.Key] = true; int was; f.Acts.TryGetValue(act.Key, out was); f.Acts[act.Key] = was + 1; }
+                    if (!did.ContainsKey(act.Key) && Array.TrueForAll(act.Value, here.Contains)) { did[act.Key] = true; int was; f.Acts.TryGetValue(act.Key, out was); f.Acts[act.Key] = was + 1; part.Acts[act.Key] = 1; }
+                if ((did.ContainsKey("attack") || did.ContainsKey("turn") || did.ContainsKey("click")) && acting.Count < 5000) acting[c.Name] = new List<string>(did.Keys);
             }
 
             // Everything that acts on the game must come from some file. The server compares these names with the files the scan found.
@@ -132,6 +139,18 @@ namespace BountyLens
                 if (!f.Acts.ContainsKey("attack") && !(f.Acts.ContainsKey("click") && f.Acts.ContainsKey("turn")) && f.Labels.Count < 2 && !apart || unknown.Count >= 60) continue;
                 Dictionary<string, object> o = new Dictionary<string, object>();
                 o["name"] = f.Name; o["loader"] = f.Loader; o["count"] = f.Count; o["acts"] = f.Acts; o["labels"] = f.Labels; o["apart"] = apart;
+                if (f.Parts.Count > 1)
+                {
+                    List<object> parts = new List<object>();
+                    foreach (Family t in f.Parts.Values)
+                    {
+                        if (t.Acts.Count == 0 && t.Labels.Count == 0 || parts.Count >= 80) continue;
+                        Dictionary<string, object> q = new Dictionary<string, object>();
+                        q["name"] = t.Name; q["acts"] = new List<string>(t.Acts.Keys); q["labels"] = t.Labels;
+                        parts.Add(q);
+                    }
+                    o["parts"] = parts;
+                }
                 unknown.Add(o);
             }
             d["families"] = unknown; d["touching"] = touching;
@@ -144,6 +163,7 @@ namespace BountyLens
             d["java"] = java;
             d["rewritable"] = java >= 17 && java <= 21 && can > 0 && view.Byte(can) == 1;
             d["deep"] = done && game > 500;
+            if (done && game > 500) d["acting"] = acting; // compared with the mod files at the end, never sent
         }
 
         // Minecraft has no functions written outside Java, and all of its code runs from Java's own code area.

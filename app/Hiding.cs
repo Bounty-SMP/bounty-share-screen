@@ -243,7 +243,7 @@ namespace BountyLens
                     {
                         // Not a program by name. Ordinary media and the data of installed apps are left alone.
                         if (ordinary.IsMatch(ext) || path.StartsWith(localAppData, StringComparison.OrdinalIgnoreCase) && !inTemp) return;
-                        if (clock.ElapsedMilliseconds > 6000) { System.Threading.Interlocked.Increment(ref late); return; }
+                        if (clock.ElapsedMilliseconds > 15000) { System.Threading.Interlocked.Increment(ref late); return; }
                         string kind = Kind(path);
                         program = kind == "program"; zip = kind == "zip";
                         if (!program && !zip) return;
@@ -261,6 +261,8 @@ namespace BountyLens
             return Newest(programs, 3000);
         }
 
+        readonly List<object> looseMods = new List<object>();
+
         List<object> Loose(List<string> zips)
         {
             List<object> result = new List<object>();
@@ -270,12 +272,17 @@ namespace BountyLens
             int late = 0;
             Parallel.ForEach(zips, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 8000) { System.Threading.Interlocked.Increment(ref late); return; }
+                if (clock.ElapsedMilliseconds > 14000) { System.Threading.Interlocked.Increment(ref late); return; }
                 Dictionary<string, bool> hits = new Dictionary<string, bool>();
                 try
                 {
                     using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read)) LooseEntries(zip, hits, cheat, 0, clock);
+                    using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+                    {
+                        LooseEntries(zip, hits, cheat, 0, clock);
+                        Dictionary<string, object> code = hits.Count == 0 && path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? LooseCode(path, zip) : null;
+                        if (code != null) lock (looseMods) if (looseMods.Count < 40) looseMods.Add(code);
+                    }
                 }
                 catch (Exception) { } // not a real zip, or in use
                 foreach (string hit in hits.Keys)
@@ -305,8 +312,8 @@ namespace BountyLens
                 }
                 bool jar = e.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase);
                 if (cheat != null && (jar || Regex.IsMatch(e.Name, "\\.(exe|dll|zip)$", RegexOptions.IgnoreCase)) && !e.FullName.StartsWith("META-INF/") && cheat.IsMatch(e.Name)) hits["file:" + e.Name] = true;
-                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 9000)
-                    using (MemoryStream copy = new MemoryStream())
+                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 15000)
+                    using (MemoryStream copy = new MemoryStream((int)e.Length))
                     {
                         using (Stream inner = e.Open()) inner.CopyTo(copy);
                         copy.Position = 0;

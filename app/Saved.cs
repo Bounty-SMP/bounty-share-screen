@@ -1,0 +1,284 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+
+// What the code of a saved mod file can do, without starting it. A cheat with a new name still has to use the same parts of the game.
+namespace BountyLens
+{
+    public partial class Scanner
+    {
+        public string[] JarActs = new string[0]; // the same kind of list as Acts, for the file as a whole
+
+        // The names to look for, by a number made from their letters, so a class is read without making text of it.
+        sealed class Wanted
+        {
+            public Dictionary<ulong, int> Ids = new Dictionary<ulong, int>();
+            public List<KeyValuePair<string, int[]>> Acts = new List<KeyValuePair<string, int[]>>(), Whole = new List<KeyValuePair<string, int[]>>();
+            public ConcurrentDictionary<ulong, string> Labels = new ConcurrentDictionary<ulong, string>();
+            public Regex Label;
+            public int Longest;
+
+            public Wanted(string[] acts, string[] whole, string labels)
+            {
+                Add(acts, Acts); Add(whole, Whole);
+                Label = labels.Length == 0 ? null : new Regex(labels, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+            void Add(string[] rules, List<KeyValuePair<string, int[]>> to)
+            {
+                foreach (string rule in rules)
+                {
+                    int split = rule.IndexOf('=');
+                    if (split < 1) continue;
+                    string[] names = rule.Substring(split + 1).Split('&');
+                    int[] ids = new int[names.Length];
+                    for (int i = 0; i < names.Length; i++)
+                    {
+                        byte[] b = Encoding.UTF8.GetBytes(names[i]);
+                        ulong key = Number(b, 0, b.Length);
+                        if (!Ids.TryGetValue(key, out ids[i])) Ids[key] = ids[i] = Ids.Count + 1;
+                        Longest = Math.Max(Longest, b.Length);
+                    }
+                    to.Add(new KeyValuePair<string, int[]>(rule.Substring(0, split), ids));
+                }
+            }
+        }
+
+        static ulong Number(byte[] b, int at, int length)
+        {
+            ulong h = 14695981039346656037;
+            for (int i = at; i < at + length; i++) h = (h ^ b[i]) * 1099511628211;
+            return h;
+        }
+
+        sealed class Saved
+        {
+            public Dictionary<string, Family> Families = new Dictionary<string, Family>();
+            public Dictionary<string, bool> Whole = new Dictionary<string, bool>();
+            public long Bytes;
+        }
+
+        Wanted wantedCode;
+        readonly object wantedLock = new object();
+        readonly Stopwatch codeClock = new Stopwatch(); // runs from the first file on
+        const int CodeTime = 18000;
+        int codeLate;
+
+        Wanted WantedCode()
+        {
+            lock (wantedLock)
+            {
+                if (wantedCode == null) { wantedCode = new Wanted(Acts, JarActs, Labels); codeClock.Start(); }
+                return wantedCode;
+            }
+        }
+
+        // Big public libraries. In the open game their code is still checked.
+        static readonly Regex Library = new Regex("^(kotlinx?|scala|it/unimi|org/(apache|lwjgl|slf4j|joml|jetbrains|bouncycastle|jcodec|sqlite)|com/(google|ibm|sun|typesafe|fasterxml|mojang)|io/netty|net/(minecraft|fabricmc|minecraftforge|neoforged)|META-INF)/");
+
+        // One file never needs long, and all of them together have a limit, so a huge mod folder cannot hold up the scan.
+        bool CodeEntry(ZipArchiveEntry e, Saved saved, ref byte[] buffer)
+        {
+            if (Acts.Length == 0 || e.Length < 60 || e.Length > 600000 || saved.Bytes > 60 << 20 || codeClock.ElapsedMilliseconds > CodeTime || Library.IsMatch(e.FullName)) return false;
+            int size = (int)e.Length, got = 0;
+            if (buffer.Length < size) buffer = new byte[size * 2];
+            using (Stream s = e.Open()) for (int n; got < size && (n = s.Read(buffer, got, size - got)) > 0; ) got += n;
+            saved.Bytes += got;
+            Code(e.FullName.Substring(0, e.FullName.Length - 6), buffer, got, saved);
+            return true;
+        }
+
+        void Code(string name, byte[] b, int size, Saved saved)
+        {
+            Wanted w = WantedCode();
+            if (size < 12 || b[0] != 0xCA || b[1] != 0xFE) return;
+            int count = b[8] << 8 | b[9], at = 10;
+            int[] start = new int[count];
+            List<int> texts = new List<int>();
+            HashSet<int> here = null;
+            bool game = false;
+            for (int i = 1; i < count; i++)
+            {
+                if (at + 3 > size) return;
+                int tag = b[at];
+                if (tag == 1)
+                {
+                    int length = b[at + 1] << 8 | b[at + 2];
+                    if (at + 3 + length > size) return;
+                    start[i] = at;
+                    if (length >= 4 && length <= w.Longest)
+                    {
+                        int id;
+                        if (w.Ids.TryGetValue(Number(b, at + 3, length), out id)) { if (here == null) here = new HashSet<int>(); here.Add(id); }
+                    }
+                    if (!game && length > 14 && b[at + 3] == 'n' && b[at + 4] == 'e' && b[at + 5] == 't' && b[at + 6] == '/' && b[at + 7] == 'm' && b[at + 8] == 'i' && b[at + 9] == 'n' && b[at + 10] == 'e' && b[at + 11] == 'c') game = true;
+                    at += 3 + length;
+                }
+                else if (tag == 8) { texts.Add(b[at + 1] << 8 | b[at + 2]); at += 3; }
+                else if (tag == 7 || tag == 16 || tag == 19 || tag == 20) at += 3;
+                else if (tag == 15) at += 4;
+                else if (tag == 5 || tag == 6) { at += 9; i++; }
+                else if (tag == 3 || tag == 4 || tag >= 9 && tag <= 12 || tag == 17 || tag == 18) at += 5;
+                else return;
+            }
+            List<string> labels = null;
+            if (w.Label != null)
+                foreach (int t in texts)
+                {
+                    if (t >= count || start[t] == 0) continue;
+                    int from = start[t] + 3, length = b[start[t] + 1] << 8 | b[start[t] + 2];
+                    if (length < 3 || length > 24) continue;
+                    ulong key = Number(b, from, length);
+                    string label;
+                    if (!w.Labels.TryGetValue(key, out label))
+                    {
+                        string text = Encoding.UTF8.GetString(b, from, length);
+                        w.Labels[key] = label = w.Label.IsMatch(text) ? Regex.Replace(text.ToLowerInvariant(), "[ _-]", "") : "";
+                    }
+                    if (label != "") { if (labels == null) labels = new List<string>(); labels.Add(label); }
+                }
+            if (here != null) foreach (KeyValuePair<string, int[]> act in w.Whole) if (Array.TrueForAll(act.Value, here.Contains)) saved.Whole[act.Key] = true;
+            if (here == null && labels == null && !game) return;
+            string maker = FamilyOf(name);
+            Family f;
+            if (!saved.Families.TryGetValue(maker, out f)) { if (saved.Families.Count >= 400) return; saved.Families[maker] = f = new Family(); f.Name = maker; }
+            f.Count++;
+            if (game) f.Game = true;
+            if (labels != null) foreach (string label in labels) if (f.Labels.Count < 30 && !f.Labels.Contains(label)) f.Labels.Add(label);
+            if (here == null) return;
+            foreach (KeyValuePair<string, int[]> act in w.Acts) if (!f.Acts.ContainsKey(act.Key) && Array.TrueForAll(act.Value, here.Contains)) f.Acts[act.Key] = 1;
+        }
+
+        // Only code that can aim and hit, or that names several cheat features, is worth telling the server about.
+        static List<object> Worth(Saved saved)
+        {
+            List<object> list = new List<object>();
+            foreach (Family f in saved.Families.Values)
+            {
+                bool fights = f.Acts.ContainsKey("turn") && (f.Acts.ContainsKey("attack") || f.Acts.ContainsKey("click"));
+                if (!f.Game || !fights && f.Labels.Count < 3 || list.Count >= 8) continue;
+                Dictionary<string, object> o = new Dictionary<string, object>();
+                o["name"] = f.Name; o["acts"] = new List<string>(f.Acts.Keys); o["labels"] = f.Labels; o["count"] = f.Count;
+                list.Add(o);
+            }
+            return list;
+        }
+
+        // Mod files that are not in a mods folder: downloads, the desktop, the recycle bin.
+        Dictionary<string, object> LooseCode(string path, ZipArchive zip)
+        {
+            Saved saved = new Saved();
+            byte[] buffer = new byte[65536];
+            if (new FileInfo(path).Length > 12 << 20) return null; // cheats are small, server programs and installers are not
+            foreach (ZipArchiveEntry e in zip.Entries)
+                if (e.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(e, saved, ref buffer);
+                else if (e.FullName.StartsWith("META-INF/") && e.FullName.EndsWith(".jar") && e.Length < 12000000)
+                    using (MemoryStream copy = new MemoryStream((int)e.Length))
+                    {
+                        using (Stream inner = e.Open()) inner.CopyTo(copy);
+                        copy.Position = 0;
+                        try { using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) foreach (ZipArchiveEntry n in nested.Entries) if (n.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(n, saved, ref buffer); }
+                        catch (InvalidDataException) { }
+                    }
+            List<object> worth = Worth(saved);
+            if (worth.Count == 0) return null;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["path"] = Redact(path); d["does"] = worth;
+            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (System.Security.Cryptography.SHA1 h = System.Security.Cryptography.SHA1.Create()) d["sha1"] = BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+            return d;
+        }
+
+        // ---- code that hides under the name of a normal mod ----
+
+        readonly ConcurrentDictionary<string, Dictionary<string, bool>> jarFolders = new ConcurrentDictionary<string, Dictionary<string, bool>>(StringComparer.OrdinalIgnoreCase);
+        // Java and mod loaders make small classes while the game runs. Those are in no file by design.
+        static readonly Regex MadeWhileRunning = new Regex("\\$\\$|\\$Proxy|Lambda|/0x|\\+0x|LambdaForm|Accessor\\d+$|EventHandler_|ASMEvent|mixinextras|/synthetic/|_\\$|\\$Generated", RegexOptions.CultureInvariant);
+
+        static string Folder(string name, int depth)
+        {
+            string[] p = name.Split('/');
+            return string.Join("/", p, 0, Math.Min(p.Length - 1, depth));
+        }
+
+        // Loaded code that acts on the game, in a folder that a mod file has, but that is not in any file itself.
+        void Hiding(List<object> processes)
+        {
+            foreach (object one in processes)
+            {
+                Dictionary<string, object> p = (Dictionary<string, object>)one, classes = p.ContainsKey("classes") ? p["classes"] as Dictionary<string, object> : null;
+                object kept;
+                if (classes == null || !classes.TryGetValue("acting", out kept)) continue;
+                classes.Remove("acting");
+                Dictionary<string, List<string>> acting = (Dictionary<string, List<string>>)kept;
+                long started = p.ContainsKey("started") ? (long)p["started"] : 0;
+                Dictionary<string, List<string>> left = new Dictionary<string, List<string>>();
+                foreach (string name in acting.Keys)
+                {
+                    string folder = Folder(name, 3);
+                    if (folder == "" || MadeWhileRunning.IsMatch(name)) continue;
+                    List<string> names;
+                    if (!left.TryGetValue(folder, out names)) left[folder] = names = new List<string>();
+                    names.Add(name);
+                }
+                Dictionary<string, bool> skip = new Dictionary<string, bool>(), seen = new Dictionary<string, bool>();
+                Stopwatch clock = Stopwatch.StartNew();
+                int checkedNames = 0;
+                foreach (List<string> l in left.Values) checkedNames += l.Count;
+                foreach (KeyValuePair<string, Dictionary<string, bool>> jar in jarFolders)
+                {
+                    List<string> folders = new List<string>();
+                    foreach (string f in left.Keys) if (jar.Value.ContainsKey(f)) folders.Add(f);
+                    if (folders.Count == 0) continue;
+                    if (clock.ElapsedMilliseconds > 15000) { skip.Clear(); left.Clear(); notes.Add("Not all loaded code was compared with the mod files (out of time)."); break; }
+                    try
+                    {
+                        // A file that was changed after the start is not what the game has loaded.
+                        bool changed = started == 0 || Millis(File.GetLastWriteTimeUtc(jar.Key)) > started || Millis(File.GetCreationTimeUtc(jar.Key)) > started;
+                        foreach (string f in folders) { seen[f] = true; if (changed) skip[f] = true; }
+                        if (changed) continue;
+                        using (FileStream s = new FileStream(jar.Key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read)) Cross(zip, folders, left, 0);
+                    }
+                    catch (Exception) { foreach (string f in folders) skip[f] = true; }
+                }
+                List<object> hiding = new List<object>();
+                int lost = 0;
+                foreach (KeyValuePair<string, List<string>> l in left)
+                {
+                    if (!seen.ContainsKey(l.Key) || skip.ContainsKey(l.Key)) continue;
+                    foreach (string name in l.Value)
+                    {
+                        lost++;
+                        if (hiding.Count >= 40) continue;
+                        Dictionary<string, object> o = new Dictionary<string, object>();
+                        o["name"] = name; o["acts"] = acting[name];
+                        hiding.Add(o);
+                    }
+                }
+                p["hiding"] = hiding; p["hidingCount"] = lost; p["actingCount"] = checkedNames;
+            }
+        }
+
+        static void Cross(ZipArchive zip, List<string> folders, Dictionary<string, List<string>> left, int level)
+        {
+            HashSet<string> names = new HashSet<string>();
+            foreach (ZipArchiveEntry e in zip.Entries) if (e.FullName.EndsWith(".class", StringComparison.Ordinal)) names.Add(e.FullName.Substring(0, e.FullName.Length - 6));
+            bool open = false;
+            foreach (string f in folders) { left[f].RemoveAll(names.Contains); if (left[f].Count > 0) open = true; }
+            if (!open || level >= 2) return;
+            foreach (ZipArchiveEntry e in zip.Entries)
+                if (e.FullName.StartsWith("META-INF/") && e.FullName.EndsWith(".jar") && e.Length < 20000000)
+                    using (MemoryStream copy = new MemoryStream((int)e.Length))
+                    {
+                        using (Stream inner = e.Open()) inner.CopyTo(copy);
+                        copy.Position = 0;
+                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) Cross(nested, folders, left, level + 1);
+                    }
+        }
+    }
+}

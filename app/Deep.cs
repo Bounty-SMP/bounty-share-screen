@@ -338,7 +338,7 @@ namespace BountyLens
             Stopwatch clock = Stopwatch.StartNew();
             Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 8000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
+                if (clock.ElapsedMilliseconds > 14000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
                 try
                 {
                     string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);

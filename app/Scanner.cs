@@ -1317,7 +1317,7 @@ namespace BountyLens
                     d["gameDir"] = Redact(gameDir); // tells mods in the open game apart from other installs
                     d["agents"] = agents;
                     d["modules"] = modules;
-                    Dictionary<string, object> deep = new Dictionary<string, object>(), times = new Dictionary<string, object>(), wiped = new Dictionary<string, object>();
+                    Dictionary<string, object> deep = new Dictionary<string, object>(), times = new Dictionary<string, object>(), wiped = new Dictionary<string, object>(), unseen = new Dictionary<string, object>();
                     List<string> gone = null, memory = null, unsigned = null, injected = null;
                     List<object> hooks = null;
                     Dictionary<string, object> classes = null;
@@ -1328,6 +1328,7 @@ namespace BountyLens
                         delegate { hooks = Hooks(pid, wiped); },
                         delegate { Around(pid, cmd, d); },
                         delegate { Deep(pid, deep); },
+                        delegate { Unseen(pid, unseen); },
                         delegate { Timeline(pid, times); },
                         delegate { classes = Classes(pid); },
                         delegate { try { d["link"] = Connection(pid); } catch (Exception e) { lock (notes) notes.Add("Could not see what the game is connected to: " + e.GetType().Name); } });
@@ -1340,6 +1341,7 @@ namespace BountyLens
                     foreach (KeyValuePair<string, object> r in deep) d[r.Key] = r.Value;
                     foreach (KeyValuePair<string, object> r in times) d[r.Key] = r.Value;
                     foreach (KeyValuePair<string, object> r in wiped) d[r.Key] = r.Value;
+                    foreach (KeyValuePair<string, object> r in unseen) d[r.Key] = r.Value;
                     d["javaOptions"] = JavaOptions(cmd);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
                     try

@@ -213,6 +213,7 @@ namespace BountyLens
                 setting(Registry.LocalMachine, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters", "EnablePrefetcher", "0", "prefetch");
                 SilentCrashes(found);
                 VulkanLayers(found);
+                HidingPlaces(found);
                 setting(Registry.CurrentUser, advanced, "Start_TrackProgs", "0", "trackprograms");
                 setting(Registry.CurrentUser, advanced, "Start_TrackDocs", "0", "trackfiles");
                 setting(Registry.LocalMachine, "SYSTEM\\CurrentControlSet\\Control\\CI\\Config", "VulnerableDriverBlocklistEnable", "0", "driverlist");
@@ -596,7 +597,7 @@ namespace BountyLens
                 Marshal.FreeHGlobal(buffer);
                 if (status != unchecked((int)0xC0000004)) break;
                 size = Math.Max(size * 2, needed + (1 << 18));
-                if (size > 256 << 20) break;
+                if (size > 640 << 20) break;
             }
             return IntPtr.Zero;
         }

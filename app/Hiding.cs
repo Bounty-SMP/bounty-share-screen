@@ -43,6 +43,9 @@ namespace BountyLens
                 places[Path.Combine(windows, "Temp")] = 1;
                 places[Path.Combine(windows, "Tasks")] = 0;
                 places[Path.Combine(windows, "Fonts")] = 0;
+                // Where Windows Defender may not look is the first place to hide something.
+                foreach (KeyValuePair<string, long> e in Excluded())
+                    if (Directory.Exists(e.Key) && Path.GetPathRoot(e.Key).Length < e.Key.Length && !InWindows(e.Key) && !places.ContainsKey(e.Key.TrimEnd('\\'))) places[e.Key.TrimEnd('\\')] = 3;
                 foreach (DriveInfo drive in DriveInfo.GetDrives())
                     try
                     {

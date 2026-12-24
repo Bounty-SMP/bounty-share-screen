@@ -135,13 +135,12 @@ namespace BountyLens
                 {
                     if (t >= count || start[t] == 0) continue;
                     int from = start[t] + 3, length = b[start[t] + 1] << 8 | b[start[t] + 2];
-                    if (length < 3 || length > 24) continue;
+                    if (length < 3 || length > 72) continue;
                     ulong key = Number(b, from, length);
                     string label;
                     if (!w.Labels.TryGetValue(key, out label))
                     {
-                        string text = Encoding.UTF8.GetString(b, from, length);
-                        w.Labels[key] = label = w.Label.IsMatch(text) ? Regex.Replace(text.ToLowerInvariant(), "[ _-]", "") : "";
+                        w.Labels[key] = label = LabelOf(w.Label, Encoding.UTF8.GetString(b, from, length));
                     }
                     if (label != "") { if (labels == null) labels = new List<string>(); labels.Add(label); }
                 }
@@ -177,7 +176,7 @@ namespace BountyLens
             foreach (Family f in saved.Families.Values)
             {
                 bool fights = f.Acts.ContainsKey("turn") && (f.Acts.ContainsKey("attack") || f.Acts.ContainsKey("click"));
-                if (!f.Game || !fights && f.Labels.Count < 3 || list.Count >= 8) continue;
+                if (!f.Game || !fights && f.Labels.Count < 3 && f.Labels.FindAll(x => x[0] == '~').Count < 2 || list.Count >= 8) continue;
                 Dictionary<string, object> o = new Dictionary<string, object>();
                 o["name"] = f.Name; o["acts"] = new List<string>(f.Acts.Keys); o["labels"] = f.Labels; o["count"] = f.Count;
                 list.Add(o);

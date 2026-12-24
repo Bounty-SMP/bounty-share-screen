@@ -109,6 +109,8 @@ namespace BountyLens
             check(2, "sources", nobody, delegate { return Sources(); });
             check(2, "lookups", none, delegate { return includeSystem ? Lookups() : none; });
             check(2, "redirects", none, delegate { return includeSystem ? Redirects() : none; });
+            check(2, "internet", null, delegate { return includeSystem ? Internet() : null; });
+            check(2, "javaRuns", nobody, delegate { return includeSystem ? JavaRuns() : nobody; });
             check(2, "drivers", nobody, delegate { return includeSystem ? Drivers() : nobody; });
             check(2, "loaders", none, delegate { return includeSystem ? Loaders() : none; });
             check(2, "envAgents", none, delegate { return includeSystem ? EnvAgents() : none; });
@@ -144,6 +146,8 @@ namespace BountyLens
             try { Hiding((List<object>)result["processes"]); }
             catch (Exception e) { notes.Add("Could not compare the loaded code with the mod files: " + e.GetType().Name); }
             if (codeLate > 0) notes.Add("The code of " + codeLate + " mod files was not looked into (out of time).");
+            try { result["fromMods"] = FromMods(); }
+            catch (Exception e) { notes.Add("Could not compare the libraries in the game with the mod files: " + e.GetType().Name); }
             result["looseMods"] = looseMods;
 
             result["deletedAt"] = deletedAt;
@@ -370,7 +374,8 @@ namespace BountyLens
                 {
                     using (ZipArchive zip = new ZipArchive(whole, ZipArchiveMode.Read))
                     {
-                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer);
+                        jarPrints[file] = sha1;
+                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer, file);
                         foreach (ZipArchiveEntry e in zip.Entries)
                         {
                             string name = e.Name;
@@ -431,8 +436,9 @@ namespace BountyLens
             return d;
         }
 
-        void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer)
+        void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer, string jar, string nest = "")
         {
+            NoteLibraries(jar, zip, nest);
             foreach (ZipArchiveEntry e in zip.Entries)
             {
                 if (e.FullName.EndsWith(".class"))
@@ -454,7 +460,7 @@ namespace BountyLens
                     {
                         using (Stream inner = e.Open()) inner.CopyTo(copy);
                         copy.Position = 0;
-                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer);
+                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer, jar, nest + e.FullName + "|");
                     }
                 }
                 else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)
@@ -826,6 +832,11 @@ namespace BountyLens
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU"))
                     if (k != null) foreach (string v in k.GetValueNames()) CommandLine("Run box", Convert.ToString(k.GetValue(v)), rules, cheat, result, seen);
+            });
+            Try("the Explorer address bar", delegate
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths"))
+                    if (k != null) foreach (string v in k.GetValueNames()) CommandLine("Explorer address bar", Convert.ToString(k.GetValue(v)), rules, cheat, result, seen);
             });
             Events("Microsoft-Windows-PowerShell/Operational", "EventID=4104", 14, 600, delegate(EventRecord r, long time)
             {
@@ -1287,7 +1298,8 @@ namespace BountyLens
                         delegate { hooks = Hooks(pid); },
                         delegate { Around(pid, cmd, d); },
                         delegate { Deep(pid, deep); },
-                        delegate { classes = Classes(pid); });
+                        delegate { classes = Classes(pid); },
+                        delegate { try { d["link"] = Connection(pid); } catch (Exception e) { lock (notes) notes.Add("Could not see what the game is connected to: " + e.GetType().Name); } });
                     d["gone"] = gone;
                     d["memoryHits"] = memory;
                     d["unsigned"] = unsigned;
@@ -1472,7 +1484,7 @@ namespace BountyLens
                     {
                         string f = m.FileName;
                         if (result.Count >= 200 || !f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || f.StartsWith(windows, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (!File.Exists(f) || !IsSigned(f)) result.Add(Redact(f));
+                        if (!File.Exists(f) || !IsSigned(f)) { result.Add(Redact(f)); looseLibraries[f] = Redact(f); }
                     }
             }
             catch (Exception e) { gaps.Add("Could not check DLL signatures: " + e.GetType().Name); }

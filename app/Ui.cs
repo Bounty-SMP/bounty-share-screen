@@ -138,7 +138,7 @@ namespace BountyLens
           <Border BorderBrush='#242127' BorderThickness='0,0,0,1' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
             <TextBlock Text='Cheat traces' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='Cheats in your folders, zip files, Recycle Bin, drives and USB sticks, cheat sites, certificates and PowerShell history. Your commands are not sent.'/></Grid></Border>
           <Border BorderBrush='#242127' BorderThickness='0' Padding='0,7'><Grid><Grid.ColumnDefinitions><ColumnDefinition Width='118'/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <TextBlock Text='This PC' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='If it is virtual or used remotely, if logs or the clock were changed, and if you play from this connection.'/></Grid></Border>
+            <TextBlock Text='This PC' FontSize='14' FontWeight='SemiBold'/><TextBlock Grid.Column='1' Style='{StaticResource Small}' Text='If it is virtual or used remotely, if logs or the clock were changed, and if you play from this PC and connection. Addresses are not sent.'/></Grid></Border>
       </StackPanel></ScrollViewer>
     </DockPanel>
 

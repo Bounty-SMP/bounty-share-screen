@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 
 // Finds cheats that nobody has a name for yet, by what their code does and by the marks they leave in Java.
@@ -11,6 +12,42 @@ namespace BountyLens
     {
         public string[] Acts = new string[0]; // "attack=name&name": code that uses all of these names can do this
         public string Labels = "";            // feature names as a cheat menu shows them
+
+        // Some cheats write the words of their menu so that a search does not find them: "A.uto Totem", "Aut0 T0tem", wide letters, letters of other alphabets.
+        const string Alike = "\u0430a\u0435e\u043Eo\u0440p\u0441c\u0443y\u0445x\u0456i\u0458j\u0455s\u0501d\u051Bq\u051Dw\u04BBh\u0442t\u043Am\u043Ak\u043Cm\u043Dh\u0432b\u03B1a\u03BFo\u03C1p\u03BDv\u03B9i\u03BAk\u03C4t\u0131i\u0261g";
+        static string Undisguised(string text)
+        {
+            string wide;
+            try { wide = text.Normalize(NormalizationForm.FormKC).ToLowerInvariant(); } catch (ArgumentException) { return text; }
+            StringBuilder b = new StringBuilder();
+            bool letters = false, foreign = false;
+            foreach (char c in wide) if (c >= 'a' && c <= 'z') letters = true;
+            for (int i = 0; i < wide.Length; i++)
+            {
+                char c = wide[i];
+                if (c >= '\u200B' && c <= '\u200F' || c == '\u2060' || c == '\uFEFF' || c == '\u00AD') continue;
+                if (c == '.' && i == 1 && wide.Length > 6) continue;
+                if (c > 127)
+                {
+                    int at = -1;
+                    for (int k = 0; k < Alike.Length; k += 2) if (Alike[k] == c) { at = k; break; }
+                    if (at < 0) return text;
+                    foreign = true; c = Alike[at + 1];
+                }
+                else if (c == '0') c = 'o'; else if (c == '1') c = 'i'; else if (c == '3') c = 'e'; else if (c == '4') c = 'a'; else if (c == '5') c = 's'; else if (c == '7') c = 't';
+                b.Append(c);
+            }
+            return foreign && !letters ? text : b.ToString(); // a word in another language is not a disguise
+        }
+
+        // The feature a text stands for, "" for none. A "~" in front: it was written in disguise.
+        static string LabelOf(Regex label, string text)
+        {
+            if (text.Length < 3 || text.Length > 26) return "";
+            string hidden = "";
+            if (!label.IsMatch(text)) { hidden = "~"; string plain = Undisguised(text); if (plain == text || plain == text.ToLowerInvariant() || !label.IsMatch(plain)) return ""; text = plain; }
+            return hidden + Regex.Replace(text.ToLowerInvariant(), "[ _-]", "");
+        }
 
         sealed class Family
         {
@@ -102,7 +139,7 @@ namespace BountyLens
                         if (!labels.TryGetValue(at, out text))
                         {
                             text = view.Symbol(at);
-                            labels[at] = text = text.Length >= 3 && text.Length <= 24 && label.IsMatch(text) ? Regex.Replace(text.ToLowerInvariant(), "[ _-]", "") : null;
+                            text = LabelOf(label, text); labels[at] = text = text == "" ? null : text;
                         }
                         if (text != null && f.Labels.Count < 30 && !f.Labels.Contains(text)) f.Labels.Add(text);
                         if (text != null && part.Labels.Count < 30 && !part.Labels.Contains(text)) part.Labels.Add(text);

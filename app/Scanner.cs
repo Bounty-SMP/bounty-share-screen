@@ -1287,7 +1287,7 @@ namespace BountyLens
                     d["gameDir"] = Redact(gameDir); // tells mods in the open game apart from other installs
                     d["agents"] = agents;
                     d["modules"] = modules;
-                    Dictionary<string, object> deep = new Dictionary<string, object>();
+                    Dictionary<string, object> deep = new Dictionary<string, object>(), times = new Dictionary<string, object>();
                     List<string> gone = null, memory = null, unsigned = null, injected = null;
                     List<object> hooks = null;
                     Dictionary<string, object> classes = null;
@@ -1298,6 +1298,7 @@ namespace BountyLens
                         delegate { hooks = Hooks(pid); },
                         delegate { Around(pid, cmd, d); },
                         delegate { Deep(pid, deep); },
+                        delegate { Timeline(pid, times); },
                         delegate { classes = Classes(pid); },
                         delegate { try { d["link"] = Connection(pid); } catch (Exception e) { lock (notes) notes.Add("Could not see what the game is connected to: " + e.GetType().Name); } });
                     d["gone"] = gone;
@@ -1307,6 +1308,7 @@ namespace BountyLens
                     d["hooks"] = hooks;
                     d["classes"] = classes;
                     foreach (KeyValuePair<string, object> r in deep) d[r.Key] = r.Value;
+                    foreach (KeyValuePair<string, object> r in times) d[r.Key] = r.Value;
                     d["javaOptions"] = JavaOptions(cmd);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
                     List<object> extra = LaunchJars(cmd);
@@ -1677,6 +1679,8 @@ namespace BountyLens
 
         // Runnable memory that belongs to no file is normal for Java, but Java's never holds the text of a compiled program.
         static readonly string[] ProgramText = { "JNI_GetCreatedJavaVMs", "This program cannot be run in DOS mode", "api-ms-win-crt-", ".?AV" };
+        // What such a program works with. These say more about it, and are never enough alone.
+        static readonly string[] ProgramUse = { "net/minecraft/", "GetAsyncKeyState", "SendInput", "mouse_event", "SwapBuffers", "ImGui", "JNI_OnLoad" };
 
         void HiddenPrograms(IntPtr h, List<string> found)
         {
@@ -1702,7 +1706,7 @@ namespace BountyLens
             long total = 0;
             foreach (long owner in runnable.Keys)
             {
-                List<string> seen = new List<string>();
+                List<string> seen = new List<string>(), uses = new List<string>();
                 long mine = 0;
                 foreach (MBI part in areas[owner])
                     for (long off = 0; off < part.RegionSize.ToInt64() && mine < 64L << 20 && total < 512L << 20; off += buffer.Length - 64)
@@ -1714,7 +1718,10 @@ namespace BountyLens
                         string text = plain.GetString(buffer, 0, (int)read.ToInt64());
                         foreach (string mark in ProgramText)
                             if (!seen.Contains(mark) && text.IndexOf(mark, StringComparison.Ordinal) >= 0) seen.Add(mark);
+                        foreach (string mark in ProgramUse)
+                            if (!uses.Contains(mark) && text.IndexOf(mark, StringComparison.Ordinal) >= 0) uses.Add(mark);
                     }
+                if (seen.Count > 0) seen.AddRange(uses);
                 if (seen.Count > 0 && found.Count < 20) found.Add("Hidden program at 0x" + owner.ToString("x") + " (" + string.Join(", ", seen.ToArray()) + ")");
             }
         }

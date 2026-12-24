@@ -13,7 +13,7 @@ namespace BountyLens
     {
         public string Token, Staff, Player;
         public string[] Needles, Programs, Domains, Folders, Names, Commands, Content, Drivers, CheatIds, Scripts, Traits, Devices, Acts, JarActs, Live, Ours, Servers;
-        public string Modules, Labels;
+        public string Modules, Labels, Rooms;
     }
 
     public static class Api
@@ -105,7 +105,7 @@ namespace BountyLens
             c.Drivers = Strings(r, "drivers");
             c.CheatIds = Strings(r, "cheatIds");
             c.Scripts = Strings(r, "scripts"); c.Traits = Strings(r, "traits"); c.Devices = Strings(r, "devices"); c.Live = Strings(r, "live"); c.Ours = Strings(r, "ours"); c.Servers = Strings(r, "servers");
-            c.Modules = string.Join("|", Strings(r, "modules"));
+            c.Modules = string.Join("|", Strings(r, "modules")); c.Rooms = string.Join("|", Strings(r, "rooms"));
             c.Acts = Strings(r, "acts"); c.JarActs = Strings(r, "jarActs"); c.Labels = string.Join("|", Strings(r, "labels"));
             return c;
         }

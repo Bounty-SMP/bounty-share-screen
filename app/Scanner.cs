@@ -31,6 +31,7 @@ namespace BountyLens
         static long Millis(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
         public Action<string, double> Progress = delegate { };
         public string Modules = "";   // class names that only cheat features use
+        public string Rooms = "";     // folder names that sort the features of a client
         public string[] ProgramPatterns = new string[0];
         public string[] Domains = new string[0]; // cheat sites; only matches are ever reported
         public string[] Folders = new string[0]; // cheat settings folders to look for
@@ -344,6 +345,21 @@ namespace BountyLens
             return found;
         }
 
+        // Collects the folders of code that are named like the parts of a client. Each folder is looked at once.
+        sealed class RoomList
+        {
+            readonly Regex wanted; readonly int most; readonly HashSet<string> seen = new HashSet<string>();
+            public readonly List<string> Found = new List<string>();
+            public RoomList(string pattern, int most) { wanted = pattern.Length == 0 ? null : new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); this.most = most; }
+            public void Add(string name)
+            {
+                int end = name.LastIndexOf('/');
+                if (wanted == null || end < 1 || end > 160 || Found.Count >= most || seen.Count >= 60000) return;
+                string folder = name.Substring(0, end);
+                if (seen.Add(folder) && wanted.IsMatch(folder)) Found.Add(folder.ToLowerInvariant());
+            }
+        }
+
         Dictionary<string, object> ReadJar(string file)
         {
             string sha1;
@@ -353,6 +369,7 @@ namespace BountyLens
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
             Dictionary<string, bool> modules = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             Regex wanted = Modules.Length == 0 ? null : new Regex(Modules, RegexOptions.IgnoreCase);
+            RoomList rooms = new RoomList(Rooms, 200);
             List<string> natives = new List<string>(), traits = new List<string>();
             DateTime newest = DateTime.MinValue;
             int mixins = 0;
@@ -375,7 +392,7 @@ namespace BountyLens
                     using (ZipArchive zip = new ZipArchive(whole, ZipArchiveMode.Read))
                     {
                         jarPrints[file] = sha1;
-                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer, file);
+                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer, file, rooms);
                         foreach (ZipArchiveEntry e in zip.Entries)
                         {
                             string name = e.Name;
@@ -421,6 +438,7 @@ namespace BountyLens
             d["ids"] = ids;
             d["packages"] = new List<string>(packages.Keys);
             d["modules"] = new List<string>(modules.Keys);
+            d["rooms"] = rooms.Found;
             d["classes"] = classes;
             d["lookalike"] = lookalike;
             d["marks"] = marks;
@@ -436,7 +454,7 @@ namespace BountyLens
             return d;
         }
 
-        void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer, string jar, string nest = "")
+        void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer, string jar, RoomList rooms, string nest = "")
         {
             NoteLibraries(jar, zip, nest);
             foreach (ZipArchiveEntry e in zip.Entries)
@@ -450,6 +468,7 @@ namespace BountyLens
                         string simple = e.Name.Substring(0, e.Name.Length - 6).Split('$')[0];
                         if (wanted.IsMatch(simple)) modules[simple] = true;
                     }
+                    rooms.Add(e.FullName);
                     string[] parts = e.FullName.Split('/');
                     int depth = Math.Min(parts.Length - 1, 3);
                     if (depth > 0 && packages.Count < 3000) packages[string.Join("/", parts, 0, depth)] = true;
@@ -460,7 +479,7 @@ namespace BountyLens
                     {
                         using (Stream inner = e.Open()) inner.CopyTo(copy);
                         copy.Position = 0;
-                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer, jar, nest + e.FullName + "|");
+                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer, jar, rooms, nest + e.FullName + "|");
                     }
                 }
                 else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)

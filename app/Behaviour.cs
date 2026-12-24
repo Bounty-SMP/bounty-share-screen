@@ -107,6 +107,9 @@ namespace BountyLens
             Dictionary<long, string> dotted = new Dictionary<long, string>();
             long marker = 0;
             byte[] tags = new byte[65536], slots = new byte[65536 * 8];
+            RoomList rooms = new RoomList(Rooms, 400);
+            foreach (LoadedClass c in all) if (!JavasOwn.IsMatch(c.Name) && !(c.Loader != "" && GameCode.IsMatch(c.Name))) rooms.Add(c.Name);
+            d["rooms"] = rooms.Found;
             foreach (LoadedClass c in all)
             {
                 if (clock.ElapsedMilliseconds > Limit) { done = false; break; }

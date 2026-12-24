@@ -50,6 +50,17 @@ namespace BountyLens
             }
         }
 
+        // Paths, sentences and patterns are most of the texts in code. No menu name has one of these letters, not even in disguise.
+        static bool CouldBeName(byte[] b, int at, int length)
+        {
+            for (int i = at; i < at + length; i++)
+                switch (b[i])
+                {
+                    case (byte)'/': case (byte)';': case (byte)'(': case (byte)'{': case (byte)'%': case (byte)'=': case (byte)'<': case (byte)'\\': case (byte)'"': case (byte)':': case (byte)',': case 10: return false;
+                }
+            return true;
+        }
+
         static ulong Number(byte[] b, int at, int length)
         {
             ulong h = 14695981039346656037;
@@ -98,7 +109,7 @@ namespace BountyLens
         Wanted wantedCode;
         readonly object wantedLock = new object();
         readonly Stopwatch codeClock = new Stopwatch(); // runs from the first file on
-        const int CodeTime = 28000;
+        const int CodeTime = 45000;
         int codeLate;
 
         Wanted WantedCode()
@@ -174,7 +185,7 @@ namespace BountyLens
                 {
                     if (t >= count || start[t] == 0) continue;
                     int from = start[t] + 3, length = b[start[t] + 1] << 8 | b[start[t] + 2];
-                    if (length < 3 || length > 72) continue;
+                    if (length < 3 || length > 72 || !CouldBeName(b, from, length)) continue;
                     ulong key = Number(b, from, length);
                     string label;
                     if (!w.Labels.TryGetValue(key, out label))

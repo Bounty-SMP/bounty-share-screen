@@ -212,6 +212,7 @@ namespace BountyLens
                 const string advanced = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
                 setting(Registry.LocalMachine, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters", "EnablePrefetcher", "0", "prefetch");
                 SilentCrashes(found);
+                VulkanLayers(found);
                 setting(Registry.CurrentUser, advanced, "Start_TrackProgs", "0", "trackprograms");
                 setting(Registry.CurrentUser, advanced, "Start_TrackDocs", "0", "trackfiles");
                 setting(Registry.LocalMachine, "SYSTEM\\CurrentControlSet\\Control\\CI\\Config", "VulnerableDriverBlocklistEnable", "0", "driverlist");

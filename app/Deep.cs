@@ -265,6 +265,7 @@ namespace BountyLens
             };
             EnumWindows(each, IntPtr.Zero);
             GC.KeepAlive(each);
+            GameWindows(windows, games, result);
             Dictionary<string, bool> seen = new Dictionary<string, bool>();
             int self;
             using (Process me = Process.GetCurrentProcess()) self = me.Id;
@@ -338,7 +339,7 @@ namespace BountyLens
             Stopwatch clock = Stopwatch.StartNew();
             Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 25000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
+                if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
                 try
                 {
                     string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);

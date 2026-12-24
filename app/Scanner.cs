@@ -447,6 +447,7 @@ namespace BountyLens
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["path"] = Redact(file);
             d["sha1"] = sha1;
+            try { d["size"] = new FileInfo(Long(file)).Length; } catch (IOException) { }
             d["ids"] = ids;
             d["packages"] = new List<string>(packages.Keys);
             d["modules"] = new List<string>(modules.Keys);
@@ -1547,18 +1548,18 @@ namespace BountyLens
 
         // ---- changed code in the running game ----
         // Compares the code of a few libraries in memory with their files on disk. A hook shows up as a difference.
-        static readonly string[] Compared = { "jvm.dll", "java.dll", "lwjgl.dll", "lwjgl_opengl.dll", "glfw.dll", "opengl32.dll", "gdi32.dll", "gdi32full.dll", "user32.dll", "win32u.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "ws2_32.dll" };
+        static readonly string[] Compared = { "jvm.dll", "java.dll", "lwjgl.dll", "lwjgl_opengl.dll", "lwjgl_vulkan.dll", "glfw.dll", "opengl32.dll", "vulkan-1.dll", "gdi32.dll", "gdi32full.dll", "user32.dll", "win32u.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "ws2_32.dll" };
 
         sealed class Span { public long Start, End; public string Path; }
 
         List<object> Hooks(int pid, Dictionary<string, object> d)
         {
-            List<object> result = new List<object>(), blanked = new List<object>(), putBack = new List<object>();
+            List<object> result = new List<object>(), blanked = new List<object>(), putBack = new List<object>(), asleep = new List<object>();
             IntPtr h = OpenProcess(0x0400 | 0x0010, false, pid);
             if (h == IntPtr.Zero) { gaps.Add("Could not compare the game's code."); return result; }
-            try { Blanked(h, blanked); }
+            try { Blanked(h, blanked); Asleep(h, asleep); }
             catch (Exception e) { lock (notes) notes.Add("Could not look for blanked memory: " + e.GetType().Name); }
-            d["blanked"] = blanked; d["putBack"] = putBack;
+            d["blanked"] = blanked; d["putBack"] = putBack; d["asleep"] = asleep;
             try
             {
                 List<Span> loaded = new List<Span>();
@@ -1721,7 +1722,7 @@ namespace BountyLens
         }
 
         // Runnable memory that belongs to no file is normal for Java, but Java's never holds the text of a compiled program.
-        static readonly string[] ProgramText = { "JNI_GetCreatedJavaVMs", "This program cannot be run in DOS mode", "api-ms-win-crt-", ".?AV" };
+        static readonly string[] ProgramText = { "JNI_GetCreatedJavaVMs", "This program cannot be run in DOS mode", "api-ms-win-crt-", ".?AV", "library\\core\\src\\", "library/core/src/", "/rustc/", "\\.cargo\\registry\\" };
         // What such a program works with. These say more about it, and are never enough alone.
         static readonly string[] ProgramUse = { "net/minecraft/", "GetAsyncKeyState", "SendInput", "mouse_event", "SwapBuffers", "ImGui", "JNI_OnLoad" };
 

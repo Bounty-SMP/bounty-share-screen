@@ -272,7 +272,7 @@ namespace BountyLens
             int late = 0;
             Parallel.ForEach(zips, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 25000) { System.Threading.Interlocked.Increment(ref late); return; }
+                if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref late); return; }
                 Dictionary<string, bool> hits = new Dictionary<string, bool>();
                 try
                 {
@@ -315,7 +315,7 @@ namespace BountyLens
                 }
                 bool jar = e.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase);
                 if (cheat != null && (jar || Regex.IsMatch(e.Name, "\\.(exe|dll|zip)$", RegexOptions.IgnoreCase)) && !e.FullName.StartsWith("META-INF/", StringComparison.Ordinal) && cheat.IsMatch(e.Name)) hits["file:" + e.Name] = true;
-                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 26000)
+                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 41000)
                 {
                     byte[] copy = Zip.Borrow((int)e.Length);
                     try { using (Zip nested = new Zip(copy, zip.Read(e, ref copy))) LooseEntries(nested, hits, cheat, level + 1, clock); }

@@ -31,6 +31,7 @@ namespace BountyLens
         static long Millis(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
         public Action<string, double> Progress = delegate { };
         public string Modules = "";   // class names that only cheat features use
+        public string[] Habits = new string[0]; // what the texts of code say about it, as name=pattern
         public string Rooms = "";     // folder names that sort the features of a client
         public string[] ProgramPatterns = new string[0];
         public string[] Domains = new string[0]; // cheat sites; only matches are ever reported
@@ -127,16 +128,20 @@ namespace BountyLens
             // These share what they find: programs from the history are looked into as well.
             check(3, "executed", none, delegate
             {
+                Task<List<object>> old = Task.Factory.StartNew(delegate { return Leftovers(gameDirs, includeSystem); }, TaskCreationOptions.LongRunning);
+                Task<List<string>> places = Task.Factory.StartNew(delegate { return Dropped(includeSystem); }, TaskCreationOptions.LongRunning);
                 List<string> executed = includeSystem ? Executed() : new List<string>();
-                List<object> leftovers = Leftovers(gameDirs, includeSystem);
+                List<object> leftovers = new List<object>();
                 List<string> started = includeSystem ? Started(leftovers) : new List<string>();
-                lock (result) { result["executed"] = executed; result["leftovers"] = leftovers; }
-                List<string> dropped = Dropped(includeSystem), zips = new List<string>();
+                lock (result) result["executed"] = executed;
+                List<string> dropped = places.Result, zips = new List<string>();
                 List<string> programs = Sorted(dropped, executed, started, zips);
                 Task<List<string>> streams = Task.Factory.StartNew(delegate { return Streams(dropped); }, TaskCreationOptions.LongRunning);
                 Task<List<object>> loose = Task.Factory.StartNew(delegate { return Loose(zips); }, TaskCreationOptions.LongRunning);
                 Task<List<object>> renamed = Task.Factory.StartNew(delegate { return Renamed(programs); }, TaskCreationOptions.LongRunning);
                 List<object> inside = Inside(programs);
+                leftovers.InsertRange(0, old.Result);
+                lock (result) result["leftovers"] = leftovers;
                 lock (result) { result["renamed"] = renamed.Result; result["inside"] = inside; result["streams"] = streams.Result; result["loose"] = loose.Result; }
                 return executed;
             });
@@ -146,6 +151,7 @@ namespace BountyLens
             catch (Exception e) { notes.Add("Could not compare the changes to Minecraft with the mod files: " + e.GetType().Name); }
             try { Hiding((List<object>)result["processes"]); }
             catch (Exception e) { notes.Add("Could not compare the loaded code with the mod files: " + e.GetType().Name); }
+            Zip.Forget();
             if (codeLate > 0) notes.Add("The code of " + codeLate + " mod files was not looked into (out of time).");
             try { result["fromMods"] = FromMods(); }
             catch (Exception e) { notes.Add("Could not compare the libraries in the game with the mod files: " + e.GetType().Name); }
@@ -345,12 +351,18 @@ namespace BountyLens
             return found;
         }
 
+        // These patterns are long, so they are prepared once and not for every file.
+        readonly object patternLock = new object();
+        Regex moduleNames, roomNames;
+        Regex ModuleNames { get { lock (patternLock) return Modules.Length == 0 ? null : moduleNames ?? (moduleNames = new Regex(Modules, RegexOptions.IgnoreCase | RegexOptions.Compiled)); } }
+        Regex RoomNames { get { lock (patternLock) return Rooms.Length == 0 ? null : roomNames ?? (roomNames = new Regex(Rooms, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled)); } }
+
         // Collects the folders of code that are named like the parts of a client. Each folder is looked at once.
         sealed class RoomList
         {
             readonly Regex wanted; readonly int most; readonly HashSet<string> seen = new HashSet<string>();
             public readonly List<string> Found = new List<string>();
-            public RoomList(string pattern, int most) { wanted = pattern.Length == 0 ? null : new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); this.most = most; }
+            public RoomList(Regex wanted, int most) { this.wanted = wanted; this.most = most; }
             public void Add(string name)
             {
                 int end = name.LastIndexOf('/');
@@ -368,48 +380,47 @@ namespace BountyLens
             List<string> marks = new List<string>(), ids = new List<string>();
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
             Dictionary<string, bool> modules = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            Regex wanted = Modules.Length == 0 ? null : new Regex(Modules, RegexOptions.IgnoreCase);
-            RoomList rooms = new RoomList(Rooms, 200);
+            Regex wanted = ModuleNames;
+            RoomList rooms = new RoomList(RoomNames, 200);
             List<string> natives = new List<string>(), traits = new List<string>();
             DateTime newest = DateTime.MinValue;
+            uint stamp = 0;
             int mixins = 0;
             Saved saved = new Saved();
-            byte[] buffer = new byte[65536];
+            byte[] buffer = Zip.Borrow(65536), content = null;
+            try
+            {
             using (FileStream s = new FileStream(Long(file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
             {
                 Stream whole = s;
                 if (s.Length < 12 << 20) // one read of the disk serves both the fingerprint and the contents
                 {
-                    MemoryStream copy = new MemoryStream((int)s.Length);
-                    s.CopyTo(copy, 1 << 16);
-                    copy.Position = 0;
-                    whole = copy;
+                    content = Zip.Borrow((int)s.Length);
+                    int got = 0;
+                    for (int n; got < content.Length && (n = s.Read(content, got, content.Length - got)) > 0; ) got += n;
+                    whole = new MemoryStream(content, 0, got);
                 }
                 using (SHA1 h = SHA1.Create()) sha1 = BitConverter.ToString(h.ComputeHash(whole)).Replace("-", "").ToLowerInvariant();
                 whole.Position = 0;
                 try
                 {
-                    using (ZipArchive zip = new ZipArchive(whole, ZipArchiveMode.Read))
+                    using (Zip zip = content != null ? new Zip(content, (int)whole.Length) : new Zip(whole, false))
                     {
                         jarPrints[file] = sha1;
                         ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer, file, rooms);
-                        foreach (ZipArchiveEntry e in zip.Entries)
+                        foreach (ZipItem e in zip.Entries)
                         {
                             string name = e.Name;
-                            DateTime packed = e.LastWriteTime.UtcDateTime;
-                            if (packed.Year > 2000 && packed > newest) newest = packed;
-                            if (natives.Count < 10 && Regex.IsMatch(name, "\\.(dll|exe|bat|ps1|vbs)$", RegexOptions.IgnoreCase)) natives.Add(name.Length > 80 ? name.Substring(0, 80) : name);
-                            if (name.EndsWith(".class", StringComparison.Ordinal))
+                            bool code = name.EndsWith(".class", StringComparison.Ordinal);
+                            if (e.Stamp > stamp) { stamp = e.Stamp; DateTime packed = e.Time.ToUniversalTime(); if (packed.Year > 2000 && packed > newest) newest = packed; }
+                            if (!code && natives.Count < 10 && Regex.IsMatch(name, "\\.(dll|exe|bat|ps1|vbs)$", RegexOptions.IgnoreCase)) natives.Add(name.Length > 80 ? name.Substring(0, 80) : name);
+                            if (code)
                             {
                                 if ((codeClock.ElapsedMilliseconds > CodeTime || saved.Mixins == 0) && Traits.Length > 0 && e.Length < 60000 && mixins < 150 && traits.Count < 5 && e.FullName.IndexOf("mixin", StringComparison.OrdinalIgnoreCase) >= 0)
                                 {
                                     mixins++;
-                                    using (MemoryStream copy = new MemoryStream((int)e.Length))
-                                    {
-                                        using (Stream from = e.Open()) from.CopyTo(copy);
-                                        string trait = Rule(copy.ToArray(), Traits);
-                                        if (trait != "" && !traits.Contains(trait)) traits.Add(trait);
-                                    }
+                                    string trait = Searcher(Traits).Find(buffer, zip.Read(e, ref buffer));
+                                    if (trait != "" && !traits.Contains(trait)) traits.Add(trait);
                                 }
                                 classes++;
                                 int length = name.Length - 6, same = 0;
@@ -425,13 +436,14 @@ namespace BountyLens
                                 if (name == "CaTrust.class" && !marks.Contains("catrust")) marks.Add("catrust");
                             }
                             else if (e.Length < 200000 && !marks.Contains("prestige") && Regex.IsMatch(name, "\\.(json|toml|txt|properties|MF|cfg|pem|crt)$"))
-                                using (StreamReader r = new StreamReader(e.Open()))
-                                    if (r.ReadToEnd().IndexOf("prestigeclient", StringComparison.OrdinalIgnoreCase) >= 0) marks.Add("prestige");
+                                if (zip.Text(e).IndexOf("prestigeclient", StringComparison.OrdinalIgnoreCase) >= 0) marks.Add("prestige");
                         }
                     }
                 }
                 catch (InvalidDataException) { notes.Add("Not a readable jar: " + Redact(file)); }
             }
+            }
+            finally { Zip.Return(content); Zip.Return(buffer); }
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["path"] = Redact(file);
             d["sha1"] = sha1;
@@ -445,7 +457,7 @@ namespace BountyLens
             d["natives"] = natives;
             foreach (string t in saved.Traits) if (!traits.Contains(t)) traits.Add(t);
             d["traits"] = traits;
-            d["does"] = Worth(saved);
+            d["does"] = Worth(saved); d["habits"] = saved.Habits;
             d["whole"] = new List<string>(saved.Whole.Keys);
             if (codeClock.ElapsedMilliseconds > CodeTime) System.Threading.Interlocked.Increment(ref codeLate);
             jarFolders[file] = packages; jarNames[file] = saved.Names.ToArray();
@@ -454,39 +466,44 @@ namespace BountyLens
             return d;
         }
 
-        void ReadEntries(ZipArchive zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer, string jar, RoomList rooms, string nest = "")
+        void ReadEntries(Zip zip, List<string> ids, Dictionary<string, bool> packages, int level, Regex wanted, Dictionary<string, bool> modules, Saved saved, ref byte[] buffer, string jar, RoomList rooms, string nest = "")
         {
             NoteLibraries(jar, zip, nest);
-            foreach (ZipArchiveEntry e in zip.Entries)
+            string folder = "";
+            foreach (ZipItem e in zip.Entries)
             {
-                if (e.FullName.EndsWith(".class"))
+                if (e.FullName.EndsWith(".class", StringComparison.Ordinal))
                 {
                     if (saved.Names.Count < 200000) saved.Names.Add(NameNumber(e.FullName, e.FullName.Length - 6));
-                    CodeEntry(e, saved, ref buffer);
+                    CodeEntry(zip, e, saved, ref buffer);
                     if (wanted != null && modules.Count < 40 && e.Name.Length > 6)
                     {
-                        string simple = e.Name.Substring(0, e.Name.Length - 6).Split('$')[0];
+                        int inner = e.Name.IndexOf('$');
+                        string simple = e.Name.Substring(0, inner >= 0 && inner < e.Name.Length - 6 ? inner : e.Name.Length - 6);
                         if (wanted.IsMatch(simple)) modules[simple] = true;
                     }
+                    // Files of one folder follow each other, so most folders only need one look.
+                    int end = e.FullName.LastIndexOf('/');
+                    if (end < 0 || end == folder.Length && string.CompareOrdinal(folder, 0, e.FullName, 0, end) == 0) continue;
+                    folder = e.FullName.Substring(0, end);
                     rooms.Add(e.FullName);
                     string[] parts = e.FullName.Split('/');
                     int depth = Math.Min(parts.Length - 1, 3);
                     if (depth > 0 && packages.Count < 3000) packages[string.Join("/", parts, 0, depth)] = true;
                 }
-                else if (level < 2 && e.FullName.StartsWith("META-INF/") && e.FullName.EndsWith(".jar") && e.Length < 20000000)
+                else if (level < 2 && e.FullName.StartsWith("META-INF/", StringComparison.Ordinal) && e.FullName.EndsWith(".jar", StringComparison.Ordinal) && e.Length < 20000000)
                 {
-                    using (MemoryStream copy = new MemoryStream((int)e.Length))
+                    byte[] copy = Zip.Borrow((int)e.Length);
+                    try
                     {
-                        using (Stream inner = e.Open()) inner.CopyTo(copy);
-                        copy.Position = 0;
-                        using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer, jar, rooms, nest + e.FullName + "|");
+                        using (Zip nested = new Zip(copy, zip.Read(e, ref copy))) ReadEntries(nested, ids, packages, level + 1, wanted, modules, saved, ref buffer, jar, rooms, nest + e.FullName + "|");
                     }
+                    finally { Zip.Return(copy); }
                 }
                 else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)
                 {
-                    using (StreamReader r = new StreamReader(e.Open()))
                     {
-                        string text = r.ReadToEnd();
+                        string text = zip.Text(e);
                         // Meteor addons register themselves with a "meteor" entry point.
                         if (Regex.IsMatch(text, "\"meteor\"\\s*:\\s*\\[") && ids.Count < 200) ids.Add("meteor-addon");
                         Match m = Regex.Match(text, "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
@@ -708,8 +725,7 @@ namespace BountyLens
             foreach (Process p in Process.GetProcesses())
             {
                 using (p)
-                    foreach (string pattern in ProgramPatterns)
-                        if (Regex.IsMatch(p.ProcessName, pattern, RegexOptions.IgnoreCase)) { found[p.ProcessName] = true; break; }
+                    if (ProgramNames.IsMatch(p.ProcessName)) found[p.ProcessName] = true;
             }
             return new List<string>(found.Keys);
         }
@@ -742,7 +758,7 @@ namespace BountyLens
         {
             List<string> result = new List<string>();
             if (Names.Length == 0) return result;
-            Regex cheat = new Regex("(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase);
+            Regex cheat = CheatNames;
             Stopwatch clock = Stopwatch.StartNew();
             int looked = 0;
             Stack<KeyValuePair<string, int>> folders = new Stack<KeyValuePair<string, int>>();
@@ -821,7 +837,7 @@ namespace BountyLens
             Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             List<Regex> rules = new List<Regex>();
             foreach (string rule in Commands) rules.Add(new Regex(rule, RegexOptions.IgnoreCase));
-            Regex cheat = Names.Length == 0 ? null : new Regex("(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase);
+            Regex cheat = Names.Length == 0 ? null : CheatNames;
             try
             {
                 string folder = Path.Combine(appData, "Microsoft\\Windows\\PowerShell\\PSReadLine");
@@ -1078,17 +1094,12 @@ namespace BountyLens
         {
             if (result.Count >= 100) return;
             string name = path.Substring(path.LastIndexOf('\\') + 1).Trim();
-            if (seen.ContainsKey(name)) return;
-            foreach (string pattern in Names)
-                if (Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase))
-                {
-                    seen[name] = true;
-                    Dictionary<string, object> d = new Dictionary<string, object>();
-                    d["where"] = where;
-                    d["name"] = Redact(name);
-                    result.Add(d);
-                    return;
-                }
+            if (seen.ContainsKey(name) || !CheatName(name)) return;
+            seen[name] = true;
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["where"] = where;
+            d["name"] = Redact(name);
+            result.Add(d);
         }
 
         // USB sticks plugged in now. Only files whose names match a known cheat are reported.
@@ -1103,8 +1114,7 @@ namespace BountyLens
                     foreach (string file in Programs(drive.RootDirectory.FullName, 2, 1500))
                     {
                         string name = file.Substring(file.LastIndexOf('\\') + 1);
-                        foreach (string pattern in Names)
-                            if (Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase)) { result.Add(file); break; }
+                        if (CheatName(name)) result.Add(file);
                     }
                 }
                 catch (Exception e) { notes.Add("USB drive check failed: " + e.GetType().Name); }
@@ -1306,7 +1316,7 @@ namespace BountyLens
                     d["gameDir"] = Redact(gameDir); // tells mods in the open game apart from other installs
                     d["agents"] = agents;
                     d["modules"] = modules;
-                    Dictionary<string, object> deep = new Dictionary<string, object>(), times = new Dictionary<string, object>();
+                    Dictionary<string, object> deep = new Dictionary<string, object>(), times = new Dictionary<string, object>(), wiped = new Dictionary<string, object>();
                     List<string> gone = null, memory = null, unsigned = null, injected = null;
                     List<object> hooks = null;
                     Dictionary<string, object> classes = null;
@@ -1314,7 +1324,7 @@ namespace BountyLens
                         delegate { memory = ScanMemory(pid, needles); },
                         delegate { gone = Gone(pid); unsigned = Unsigned(modules, pid); },
                         delegate { injected = Injection(pid); },
-                        delegate { hooks = Hooks(pid); },
+                        delegate { hooks = Hooks(pid, wiped); },
                         delegate { Around(pid, cmd, d); },
                         delegate { Deep(pid, deep); },
                         delegate { Timeline(pid, times); },
@@ -1328,8 +1338,16 @@ namespace BountyLens
                     d["classes"] = classes;
                     foreach (KeyValuePair<string, object> r in deep) d[r.Key] = r.Value;
                     foreach (KeyValuePair<string, object> r in times) d[r.Key] = r.Value;
+                    foreach (KeyValuePair<string, object> r in wiped) d[r.Key] = r.Value;
                     d["javaOptions"] = JavaOptions(cmd);
                     d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
+                    try
+                    {
+                        DateTime began;
+                        using (Process p = Process.GetProcessById(pid)) began = p.StartTime.ToUniversalTime();
+                        d["setBack"] = SetBack(began, gameDirs); d["logHole"] = LogHole(gameDir, began);
+                    }
+                    catch (Exception e) { lock (notes) notes.Add("Could not see if something was written over: " + e.GetType().Name); }
                     List<object> extra = LaunchJars(cmd);
                     OpenJars(d, extra);
                     d["extraMods"] = extra;
@@ -1533,11 +1551,14 @@ namespace BountyLens
 
         sealed class Span { public long Start, End; public string Path; }
 
-        List<object> Hooks(int pid)
+        List<object> Hooks(int pid, Dictionary<string, object> d)
         {
-            List<object> result = new List<object>();
+            List<object> result = new List<object>(), blanked = new List<object>(), putBack = new List<object>();
             IntPtr h = OpenProcess(0x0400 | 0x0010, false, pid);
             if (h == IntPtr.Zero) { gaps.Add("Could not compare the game's code."); return result; }
+            try { Blanked(h, blanked); }
+            catch (Exception e) { lock (notes) notes.Add("Could not look for blanked memory: " + e.GetType().Name); }
+            d["blanked"] = blanked; d["putBack"] = putBack;
             try
             {
                 List<Span> loaded = new List<Span>();
@@ -1552,7 +1573,7 @@ namespace BountyLens
                 {
                     string name = Path.GetFileName(m.Path).ToLowerInvariant();
                     if (Array.IndexOf(Compared, name) < 0 || !File.Exists(m.Path)) continue;
-                    try { Compare(h, m, name, loaded, result); }
+                    try { Compare(h, m, name, loaded, result, putBack); }
                     catch (Exception e) { gaps.Add("Could not compare " + name + ": " + e.GetType().Name); }
                 }
             }
@@ -1561,7 +1582,7 @@ namespace BountyLens
             return result;
         }
 
-        void Compare(IntPtr h, Span m, string name, List<Span> loaded, List<object> result)
+        void Compare(IntPtr h, Span m, string name, List<Span> loaded, List<object> result, List<object> putBack)
         {
             byte[] f;
             using (FileStream s = new FileStream(m.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -1602,6 +1623,7 @@ namespace BountyLens
 
             SortedList<int, string> exports = null;
             int reported = 0;
+            List<string> restored = new List<string>();
             for (int i = 0; i < count; i++)
             {
                 int section = table + i * 40;
@@ -1612,6 +1634,8 @@ namespace BountyLens
                 if (size <= 0 || raw + size > f.Length) continue;
                 byte[] live = new byte[size];
                 if (!ReadProcessMemory(h, new IntPtr(m.Start + rva), live, new IntPtr(size), out read) || read.ToInt64() != size) { gaps.Add("Could not read all of " + name + "."); continue; }
+                PutBack(h, m.Start, live, f, rva, raw, moved, delegate(int at) { if (exports == null) exports = Exports(f, table, count, opt); return Near(exports, at + 63); }, restored);
+                if (restored.Count > 0 && putBack.Count < 20) { Dictionary<string, object> w = new Dictionary<string, object>(); w["dll"] = name; w["pages"] = restored.Count; w["at"] = restored[0]; putBack.Add(w); restored.Clear(); }
                 for (int at = 0; at < size; at++)
                 {
                     if (live[at] == f[raw + at] || moved.ContainsKey(rva + at)) continue;

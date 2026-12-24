@@ -22,7 +22,7 @@ namespace BountyLens
     {
         public string[] CheatIds = new string[0]; // mod ids and package names of known cheats; sent by the server for each scan
 
-        static int Threads { get { return Math.Max(1, Math.Min(6, Environment.ProcessorCount / 2)); } }
+        static int Threads { get { return Math.Max(1, Math.Min(10, Environment.ProcessorCount / 2)); } }
 
         // Folders where people put files, with how deep to look.
         List<string> Dropped(bool includeSystem)
@@ -267,17 +267,16 @@ namespace BountyLens
         {
             List<object> result = new List<object>();
             if (CheatIds.Length == 0) return result;
-            Regex cheat = Names.Length == 0 ? null : new Regex("(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase);
+            Regex cheat = Names.Length == 0 ? null : CheatNames;
             Stopwatch clock = Stopwatch.StartNew();
             int late = 0;
             Parallel.ForEach(zips, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 14000) { System.Threading.Interlocked.Increment(ref late); return; }
+                if (clock.ElapsedMilliseconds > 25000) { System.Threading.Interlocked.Increment(ref late); return; }
                 Dictionary<string, bool> hits = new Dictionary<string, bool>();
                 try
                 {
-                    using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+                    using (Zip zip = Zip.Open(path))
                     {
                         LooseEntries(zip, hits, cheat, 0, clock);
                         Dictionary<string, object> code = hits.Count == 0 && path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? LooseCode(path, zip) : null;
@@ -297,33 +296,35 @@ namespace BountyLens
             return result;
         }
 
-        void LooseEntries(ZipArchive zip, Dictionary<string, bool> hits, Regex cheat, int level, Stopwatch clock)
+        void LooseEntries(Zip zip, Dictionary<string, bool> hits, Regex cheat, int level, Stopwatch clock)
         {
             List<string> ids = new List<string>();
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
-            foreach (ZipArchiveEntry e in zip.Entries)
+            string folder = "";
+            foreach (ZipItem e in zip.Entries)
             {
                 if (hits.Count >= 4) return;
-                if (e.FullName.EndsWith(".class"))
+                if (e.FullName.EndsWith(".class", StringComparison.Ordinal))
                 {
+                    int end = e.FullName.LastIndexOf('/');
+                    if (end < 0 || end == folder.Length && string.CompareOrdinal(folder, 0, e.FullName, 0, end) == 0) continue;
+                    folder = e.FullName.Substring(0, end);
                     string[] parts = e.FullName.Split('/');
                     for (int n = 1; n < parts.Length && n <= 5; n++) if (packages.Count < 20000) packages[string.Join("/", parts, 0, n).ToLowerInvariant()] = true;
                     continue;
                 }
                 bool jar = e.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase);
-                if (cheat != null && (jar || Regex.IsMatch(e.Name, "\\.(exe|dll|zip)$", RegexOptions.IgnoreCase)) && !e.FullName.StartsWith("META-INF/") && cheat.IsMatch(e.Name)) hits["file:" + e.Name] = true;
-                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 15000)
-                    using (MemoryStream copy = new MemoryStream((int)e.Length))
-                    {
-                        using (Stream inner = e.Open()) inner.CopyTo(copy);
-                        copy.Position = 0;
-                        try { using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) LooseEntries(nested, hits, cheat, level + 1, clock); }
-                        catch (InvalidDataException) { }
-                    }
+                if (cheat != null && (jar || Regex.IsMatch(e.Name, "\\.(exe|dll|zip)$", RegexOptions.IgnoreCase)) && !e.FullName.StartsWith("META-INF/", StringComparison.Ordinal) && cheat.IsMatch(e.Name)) hits["file:" + e.Name] = true;
+                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 26000)
+                {
+                    byte[] copy = Zip.Borrow((int)e.Length);
+                    try { using (Zip nested = new Zip(copy, zip.Read(e, ref copy))) LooseEntries(nested, hits, cheat, level + 1, clock); }
+                    catch (InvalidDataException) { }
+                    finally { Zip.Return(copy); }
+                }
                 else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)
-                    using (StreamReader r = new StreamReader(e.Open()))
                     {
-                        string text = r.ReadToEnd();
+                        string text = zip.Text(e);
                         if (Regex.IsMatch(text, "\"meteor\"\\s*:\\s*\\[")) ids.Add("meteor-addon");
                         Match m = Regex.Match(text, "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
                         if (m.Success) ids.Add(m.Groups[1].Value.ToLowerInvariant());

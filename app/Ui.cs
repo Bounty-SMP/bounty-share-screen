@@ -444,7 +444,7 @@ namespace BountyLens
                     scanner.DriverNames = claim.Drivers;
                     scanner.CheatIds = claim.CheatIds;
                     scanner.Scripts = claim.Scripts; scanner.Live = claim.Live; scanner.Ours = claim.Ours; scanner.Servers = claim.Servers; scanner.Traits = claim.Traits; scanner.Devices = claim.Devices;
-                    scanner.Modules = claim.Modules; scanner.Rooms = claim.Rooms;
+                    scanner.Modules = claim.Modules; scanner.Rooms = claim.Rooms; scanner.Habits = claim.Habits;
                     scanner.Acts = claim.Acts; scanner.JarActs = claim.JarActs; scanner.Labels = claim.Labels;
                     scanner.Finished = delegate(int part) { job.ReportProgress(part); };
                     Dictionary<string, object> result = scanner.Run(claim.Needles, true);

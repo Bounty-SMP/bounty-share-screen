@@ -32,7 +32,17 @@ namespace BountyLens
         static void Trace(List<object> to, string kind, string value, long time = 0, string more = "") { lock (to) if (to.Count < 150) to.Add(Trace(kind, value, time, more)); }
 
         Regex cheatNames;
-        Regex CheatNames { get { return cheatNames ?? (cheatNames = new Regex(Names.Length == 0 ? "(?!)" : "(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase)); } }
+        Regex CheatNames { get { return cheatNames ?? (cheatNames = new Regex(Names.Length == 0 ? "(?!)" : "(?:" + string.Join(")|(?:", Names) + ")", RegexOptions.IgnoreCase | RegexOptions.Compiled)); } }
+        // The same names come back in many places, so each is compared once.
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> compared = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        bool CheatName(string name)
+        {
+            bool hit;
+            if (!compared.TryGetValue(name, out hit)) compared[name] = hit = CheatNames.IsMatch(name);
+            return hit;
+        }
+        Regex programNames;
+        Regex ProgramNames { get { return programNames ?? (programNames = new Regex(ProgramPatterns.Length == 0 ? "(?!)" : "(?:" + string.Join(")|(?:", ProgramPatterns) + ")", RegexOptions.IgnoreCase | RegexOptions.Compiled)); } }
 
         void Try(string what, Action work)
         {
@@ -201,6 +211,7 @@ namespace BountyLens
                 };
                 const string advanced = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
                 setting(Registry.LocalMachine, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters", "EnablePrefetcher", "0", "prefetch");
+                SilentCrashes(found);
                 setting(Registry.CurrentUser, advanced, "Start_TrackProgs", "0", "trackprograms");
                 setting(Registry.CurrentUser, advanced, "Start_TrackDocs", "0", "trackfiles");
                 setting(Registry.LocalMachine, "SYSTEM\\CurrentControlSet\\Control\\CI\\Config", "VulnerableDriverBlocklistEnable", "0", "driverlist");
@@ -316,7 +327,7 @@ namespace BountyLens
         {
             List<object> found = new List<object>();
             Stopwatch clock = Stopwatch.StartNew();
-            Regex wanted = Modules.Length == 0 ? null : new Regex(Modules, RegexOptions.IgnoreCase);
+            Regex wanted = ModuleNames;
             Dictionary<string, bool> ids = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase), done = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             foreach (string id in CheatIds) if (id.IndexOf('/') < 0) ids[id] = true;
             int files = 0;

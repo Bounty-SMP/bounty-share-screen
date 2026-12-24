@@ -338,7 +338,7 @@ namespace BountyLens
             Stopwatch clock = Stopwatch.StartNew();
             Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 14000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
+                if (clock.ElapsedMilliseconds > 25000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
                 try
                 {
                     string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);
@@ -361,34 +361,12 @@ namespace BountyLens
                 return Array.IndexOf(Ours, BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant()) >= 0;
         }
 
-        readonly object large = new object();
+        string Look(string path) { return Searcher(Content).Find(path); }
 
-        // Huge files are read one at a time, to keep memory free for the game.
-        string Look(string path)
-        {
-            if (new FileInfo(path).Length < 8 << 20) return Rule(File.ReadAllBytes(path), Content);
-            lock (large) return Rule(File.ReadAllBytes(path), Content);
-        }
-
-        // A rule is a name and some groups, one per line. Every group needs one of its words (split by |) in the file.
-        static string Rule(byte[] bytes, string[] rules)
-        {
-            string text = Encoding.GetEncoding(28591).GetString(bytes);
-            foreach (string rule in rules)
-            {
-                string[] lines = rule.Split('\n');
-                bool all = lines.Length > 1;
-                for (int i = 1; i < lines.Length && all; i++)
-                {
-                    bool any = false;
-                    foreach (string word in lines[i].Split('|'))
-                        if (text.IndexOf(word, StringComparison.Ordinal) >= 0 || text.IndexOf(string.Join("\0", Array.ConvertAll(word.ToCharArray(), Convert.ToString)), StringComparison.Ordinal) >= 0) { any = true; break; }
-                    all = any;
-                }
-                if (all) return lines[0];
-            }
-            return "";
-        }
+        // Building the search takes a moment, so each list of rules is prepared once.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string[], RuleSearch> searchers = new System.Runtime.CompilerServices.ConditionalWeakTable<string[], RuleSearch>();
+        static RuleSearch Searcher(string[] rules) { return searchers.GetValue(rules, delegate(string[] r) { return new RuleSearch(r); }); }
+        static string Rule(byte[] bytes, string[] rules) { return Searcher(rules).Find(bytes); }
 
         // A jar that says it can be attached to a Java program that is already running.
         static string AgentJar(string path)

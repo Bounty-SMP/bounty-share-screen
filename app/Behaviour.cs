@@ -53,7 +53,7 @@ namespace BountyLens
         {
             public string Name, Loader; public int Count; public bool Game;
             public Dictionary<string, int> Acts = new Dictionary<string, int>();
-            public List<string> Labels = new List<string>();
+            public List<string> Labels = new List<string>(), Habits = new List<string>();
             public Dictionary<string, Family> Parts = new Dictionary<string, Family>(); // the mods of one maker, one by one
         }
 
@@ -92,7 +92,7 @@ namespace BountyLens
             }
             Regex label = Labels.Length == 0 ? null : new Regex(Labels, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             Dictionary<long, int> known = new Dictionary<long, int>();
-            Dictionary<long, string> labels = new Dictionary<long, string>();
+            Dictionary<long, string> labels = new Dictionary<long, string>(), said = new Dictionary<long, string>();
             Dictionary<string, bool> gameLoaders = new Dictionary<string, bool>();
             int game = 0, marked = 0;
             foreach (LoadedClass c in all) if (c.Loader != "" && GameCode.IsMatch(c.Name)) { game++; gameLoaders[c.Loader] = true; }
@@ -107,7 +107,7 @@ namespace BountyLens
             Dictionary<long, string> dotted = new Dictionary<long, string>();
             long marker = 0;
             byte[] tags = new byte[65536], slots = new byte[65536 * 8];
-            RoomList rooms = new RoomList(Rooms, 400);
+            RoomList rooms = new RoomList(RoomNames, 400);
             foreach (LoadedClass c in all) if (!JavasOwn.IsMatch(c.Name) && !(c.Loader != "" && GameCode.IsMatch(c.Name))) rooms.Add(c.Name);
             d["rooms"] = rooms.Found;
             foreach (LoadedClass c in all)
@@ -137,7 +137,9 @@ namespace BountyLens
                     long at = BitConverter.ToInt64(slots, i * 8);
                     if (tags[i] == 8)
                     {
-                        string text;
+                        string text, habit;
+                        if (!said.TryGetValue(at, out habit)) { text = view.Symbol(at); said[at] = habit = text.Length < 6 || text.Length > 200 ? "" : KnownHabits.Of(text); }
+                        if (habit != "" && !f.Habits.Contains(habit)) f.Habits.Add(habit);
                         if (label == null) continue;
                         if (!labels.TryGetValue(at, out text))
                         {
@@ -170,6 +172,9 @@ namespace BountyLens
 
             // Everything that acts on the game must come from some file. The server compares these names with the files the scan found.
             List<object> unknown = new List<object>(), touching = new List<object>();
+            List<string> habits = new List<string>();
+            foreach (Family f in families.Values) foreach (string habit in f.Habits) if (habits.Count < 60) habits.Add(habit + "=" + f.Name);
+            d["habits"] = habits;
             foreach (Family f in families.Values)
             {
                 if (f.Game && f.Acts.Count > 0 && touching.Count < 400)

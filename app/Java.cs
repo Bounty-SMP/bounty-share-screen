@@ -64,7 +64,7 @@ namespace BountyLens
         public long Long(long at) { return Read(at, word, 8) ? BitConverter.ToInt64(word, 0) : 0; }
         public int Int(long at) { return Read(at, word, 4) ? BitConverter.ToInt32(word, 0) : 0; }
 
-        string Plain(long at)
+        public string Plain(long at)
         {
             StringBuilder s = new StringBuilder();
             byte[] one = new byte[1];
@@ -266,7 +266,7 @@ namespace BountyLens
                 List<LoadedClass> all = view.Classes(clock, 15000);
                 List<string> packages = new List<string>(), cheats = new List<string>(), features = new List<string>(), own = new List<string>();
                 foreach (string id in CheatIds) if (id.IndexOf('/') > 0) packages.Add(id + "/");
-                Regex wanted = Modules.Length == 0 ? null : new Regex(Modules, RegexOptions.IgnoreCase);
+                Regex wanted = ModuleNames;
                 Dictionary<string, int> per = new Dictionary<string, int>();
                 foreach (LoadedClass c in all)
                 {
@@ -300,6 +300,7 @@ namespace BountyLens
                 d["total"] = all.Count; d["full"] = clock.ElapsedMilliseconds < 15000 && all.Count > 1000;
                 try { Behaviour(h, view, all, loaded, d); }
                 catch (Exception e) { notes.Add("Could not check what the loaded code does: " + e.GetType().Name); }
+                d["switches"] = JavaSwitches(view);
                 d["cheats"] = cheats; d["features"] = features; d["own"] = own; d["hidden"] = hidden;
             }
             catch (Exception e) { notes.Add("Could not list the classes of the game: " + e.GetType().Name); }

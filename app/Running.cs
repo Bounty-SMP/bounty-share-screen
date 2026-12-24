@@ -71,14 +71,14 @@ namespace BountyLens
         // A renamed program still holds its first name inside. Only a name that matches a rule is kept.
         string Alias(string path, string name)
         {
-            foreach (string pattern in ProgramPatterns) if (Regex.IsMatch(name, pattern, RegexOptions.IgnoreCase)) return "";
+            if (ProgramNames.IsMatch(name)) return "";
             if (CheatNames.IsMatch(name + ".exe")) return name.Length > 100 ? name.Substring(0, 100) : name;
             FileVersionInfo v = FileVersionInfo.GetVersionInfo(path);
             foreach (string text in new string[] { v.OriginalFilename, v.InternalName, v.ProductName, v.FileDescription })
             {
                 if (string.IsNullOrEmpty(text) || text.Length < 4 || text.Length > 100) continue;
                 string inside = Regex.Replace(text, "\\.exe$", "", RegexOptions.IgnoreCase);
-                foreach (string pattern in ProgramPatterns) if (Regex.IsMatch(inside, pattern, RegexOptions.IgnoreCase)) return inside;
+                if (ProgramNames.IsMatch(inside)) return inside;
                 if (CheatNames.IsMatch(inside + ".exe")) return inside;
             }
             return "";

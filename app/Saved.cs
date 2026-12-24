@@ -28,7 +28,7 @@ namespace BountyLens
                 Add(acts, Acts); Add(whole, Whole);
                 List<KeyValuePair<string, int[]>> one = new List<KeyValuePair<string, int[]>>();
                 Add(new string[] { "mixin=Lorg/spongepowered/asm/mixin/Mixin;" }, one); Mixin = one[0].Value[0];
-                Label = labels.Length == 0 ? null : new Regex(labels, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                Label = labels.Length == 0 ? null : new Regex(labels, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
             }
             void Add(string[] rules, List<KeyValuePair<string, int[]>> to)
             {
@@ -62,14 +62,43 @@ namespace BountyLens
             public Dictionary<string, Family> Families = new Dictionary<string, Family>();
             public Dictionary<string, bool> Whole = new Dictionary<string, bool>();
             public long Bytes;
-            public List<string> Traits = new List<string>(); public int Mixins;
+            public List<string> Traits = new List<string>(), Habits = new List<string>(); public int Mixins;
             public List<ulong> Names = new List<ulong>(); // every class in the file, as a number
         }
+
+        // Texts that code only has for one reason, like the names of the records Windows keeps. The list comes from the server.
+        sealed class HabitList
+        {
+            readonly List<KeyValuePair<string, Regex>> rules = new List<KeyValuePair<string, Regex>>();
+            readonly RuleSearch words; // a text without any of these cannot fit a pattern
+            public bool Any { get { return rules.Count > 0; } }
+            public HabitList(string[] list)
+            {
+                List<string> all = new List<string>();
+                foreach (string line in list)
+                {
+                    string[] parts = line.Split('\n'); string rule = parts[0];
+                    int split = rule.IndexOf('=');
+                    if (split <= 0) continue;
+                    all.Add(parts.Length > 1 ? parts[1] : "");
+                    rules.Add(new KeyValuePair<string, Regex>(rule.Substring(0, split), new Regex(rule.Substring(split + 1), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled)));
+                }
+                if (all.Count > 0 && !all.Contains("")) words = new RuleSearch(new string[] { "words\n" + string.Join("|", all) }).AnyCase();
+            }
+            public string Of(string text)
+            {
+                foreach (KeyValuePair<string, Regex> rule in rules) if (rule.Value.IsMatch(text)) return rule.Key;
+                return "";
+            }
+            public string Of(byte[] b, int at, int length) { return words == null || words.Any(b, at, length) ? Of(Encoding.UTF8.GetString(b, at, length)) : ""; }
+        }
+        HabitList habits;
+        HabitList KnownHabits { get { lock (wantedLock) return habits ?? (habits = new HabitList(Habits)); } }
 
         Wanted wantedCode;
         readonly object wantedLock = new object();
         readonly Stopwatch codeClock = new Stopwatch(); // runs from the first file on
-        const int CodeTime = 18000;
+        const int CodeTime = 28000;
         int codeLate;
 
         Wanted WantedCode()
@@ -82,15 +111,13 @@ namespace BountyLens
         }
 
         // Big public libraries. In the open game their code is still checked.
-        static readonly Regex Library = new Regex("^(kotlinx?|scala|it/unimi|org/(apache|lwjgl|slf4j|joml|jetbrains|bouncycastle|jcodec|sqlite)|com/(google|ibm|sun|typesafe|fasterxml|mojang)|io/netty|net/(minecraft|fabricmc|minecraftforge|neoforged)|META-INF)/");
+        static readonly Regex Library = new Regex("^(kotlinx?|scala|it/unimi|org/(apache|lwjgl|slf4j|joml|jetbrains|bouncycastle|jcodec|sqlite)|com/(google|ibm|sun|typesafe|fasterxml|mojang)|io/netty|net/(minecraft|fabricmc|minecraftforge|neoforged)|META-INF)/", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         // One file never needs long, and all of them together have a limit, so a huge mod folder cannot hold up the scan.
-        bool CodeEntry(ZipArchiveEntry e, Saved saved, ref byte[] buffer)
+        bool CodeEntry(Zip zip, ZipItem e, Saved saved, ref byte[] buffer)
         {
             if (Acts.Length == 0 || e.Length < 60 || e.Length > 600000 || saved.Bytes > 60 << 20 || codeClock.ElapsedMilliseconds > CodeTime || Library.IsMatch(e.FullName)) return false;
-            int size = (int)e.Length, got = 0;
-            if (buffer.Length < size) buffer = new byte[size * 2];
-            using (Stream s = e.Open()) for (int n; got < size && (n = s.Read(buffer, got, size - got)) > 0; ) got += n;
+            int got = zip.Read(e, ref buffer);
             saved.Bytes += got;
             Code(e.FullName.Substring(0, e.FullName.Length - 6), buffer, got, saved);
             return true;
@@ -129,6 +156,18 @@ namespace BountyLens
                 else if (tag == 3 || tag == 4 || tag >= 9 && tag <= 12 || tag == 17 || tag == 18) at += 5;
                 else return;
             }
+            HabitList known = KnownHabits;
+            if (known.Any && saved.Habits.Count < 12)
+                foreach (int t in texts)
+                {
+                    if (t >= count || start[t] == 0) continue;
+                    int from = start[t] + 3, length = b[start[t] + 1] << 8 | b[start[t] + 2];
+                    if (length < 6 || length > 200) continue;
+                    string habit = known.Of(b, from, length);
+                    if (habit == "" || saved.Habits.Count >= 12) continue;
+                    habit += "=" + FamilyOf(name);
+                    if (!saved.Habits.Contains(habit)) saved.Habits.Add(habit);
+                }
             List<string> labels = null;
             if (w.Label != null)
                 foreach (int t in texts)
@@ -185,21 +224,24 @@ namespace BountyLens
         }
 
         // Mod files that are not in a mods folder: downloads, the desktop, the recycle bin.
-        Dictionary<string, object> LooseCode(string path, ZipArchive zip)
+        Dictionary<string, object> LooseCode(string path, Zip zip)
         {
             Saved saved = new Saved();
             byte[] buffer = new byte[65536];
             if (new FileInfo(path).Length > 12 << 20) return null; // cheats are small, server programs and installers are not
-            foreach (ZipArchiveEntry e in zip.Entries)
-                if (e.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(e, saved, ref buffer);
-                else if (e.FullName.StartsWith("META-INF/") && e.FullName.EndsWith(".jar") && e.Length < 12000000)
-                    using (MemoryStream copy = new MemoryStream((int)e.Length))
+            foreach (ZipItem e in zip.Entries)
+                if (e.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(zip, e, saved, ref buffer);
+                else if (e.FullName.StartsWith("META-INF/", StringComparison.Ordinal) && e.FullName.EndsWith(".jar", StringComparison.Ordinal) && e.Length < 12000000)
+                {
+                    byte[] copy = Zip.Borrow((int)e.Length);
+                    try
                     {
-                        using (Stream inner = e.Open()) inner.CopyTo(copy);
-                        copy.Position = 0;
-                        try { using (ZipArchive nested = new ZipArchive(copy, ZipArchiveMode.Read)) foreach (ZipArchiveEntry n in nested.Entries) if (n.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(n, saved, ref buffer); }
-                        catch (InvalidDataException) { }
+                        using (Zip nested = new Zip(copy, zip.Read(e, ref copy)))
+                            foreach (ZipItem n in nested.Entries) if (n.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(nested, n, saved, ref buffer);
                     }
+                    catch (InvalidDataException) { }
+                    finally { Zip.Return(copy); }
+                }
             List<object> worth = Worth(saved);
             if (worth.Count == 0) return null;
             Dictionary<string, object> d = new Dictionary<string, object>();

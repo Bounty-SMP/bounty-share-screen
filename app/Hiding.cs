@@ -56,6 +56,7 @@ namespace BountyLens
                     }
                     catch (IOException) { }
                 files.AddRange(Binned());
+                InJava(files);
             }
             List<string> order = new List<string>(places.Keys);
             List<string>[] parts = new List<string>[order.Count];
@@ -68,7 +69,7 @@ namespace BountyLens
         }
 
         // The Recycle Bin keeps the whole file under another name, so it can be checked like any other.
-        static List<string> Binned()
+        List<string> Binned()
         {
             List<string> files = new List<string>();
             string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
@@ -77,7 +78,10 @@ namespace BountyLens
                 {
                     string bin = Path.Combine(drive.Name, "$Recycle.Bin\\" + sid);
                     if (drive.DriveType == DriveType.Fixed && drive.IsReady && Directory.Exists(bin))
+                    {
                         foreach (string f in Directory.GetFiles(bin, "$R*")) if (files.Count < 1000) files.Add(f);
+                        foreach (string d in Directory.GetDirectories(bin, "$R*")) if (files.Count < 3000) files.AddRange(Programs(d, 3, 500, false));
+                    }
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
@@ -207,6 +211,14 @@ namespace BountyLens
             return c;
         }
 
+        // Installed programs are only looked into when they came in the last two months.
+        static bool New(string path)
+        {
+            try { return File.Exists(path) && File.GetCreationTimeUtc(path) > DateTime.UtcNow.AddDays(-60); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         // What a file really is, from its first two letters, whatever its name says.
         static string Kind(string path)
         {
@@ -228,7 +240,7 @@ namespace BountyLens
             Regex ordinary = new Regex(Ordinary);
             List<string> all = new List<string>(started);
             foreach (string f in executed) all.Add(f.Replace("%USERPROFILE%", profile));
-            all.RemoveAll(delegate(string p) { return p.Length < 4 || p[1] != ':' || InWindows(p) || p.StartsWith(installed, StringComparison.OrdinalIgnoreCase); });
+            all.RemoveAll(delegate(string p) { return p.Length < 4 || p[1] != ':' || InWindows(p) || p.StartsWith(installed, StringComparison.OrdinalIgnoreCase) && !New(p); });
             all.AddRange(dropped);
             List<string> unique = new List<string>();
             foreach (string path in all)
@@ -281,9 +293,8 @@ namespace BountyLens
                 {
                     using (Zip zip = Zip.Open(path))
                     {
-                        LooseEntries(zip, hits, cheat, 0, clock);
-                        Dictionary<string, object> code = hits.Count == 0 && path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? LooseCode(path, zip) : null;
-                        if (code != null) lock (looseMods) if (looseMods.Count < 40) looseMods.Add(code);
+                        LooseEntries(zip, hits, cheat, 0, clock, path, "");
+                        if (hits.Count == 0 && new FileInfo(path).Length <= 20 << 20 && IsMod(zip, path)) SavedMod(path, "", null, 0, zip); // cheats are small, server programs and installers are not
                     }
                 }
                 catch (Exception) { } // not a real zip, or in use
@@ -299,7 +310,7 @@ namespace BountyLens
             return result;
         }
 
-        void LooseEntries(Zip zip, Dictionary<string, bool> hits, Regex cheat, int level, Stopwatch clock)
+        void LooseEntries(Zip zip, Dictionary<string, bool> hits, Regex cheat, int level, Stopwatch clock, string path, string inside)
         {
             List<string> ids = new List<string>();
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
@@ -321,7 +332,16 @@ namespace BountyLens
                 else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 41000)
                 {
                     byte[] copy = Zip.Borrow((int)e.Length);
-                    try { using (Zip nested = new Zip(copy, zip.Read(e, ref copy))) LooseEntries(nested, hits, cheat, level + 1, clock); }
+                    try
+                    {
+                        int size = zip.Read(e, ref copy), before = hits.Count;
+                        using (Zip nested = new Zip(copy, size))
+                        {
+                            LooseEntries(nested, hits, cheat, level + 1, clock, path, inside + " > " + e.Name);
+                            // Parts inside a mod are read with the mod. This is a mod that was put in a zip.
+                            if (hits.Count == before && !e.FullName.StartsWith("META-INF/", StringComparison.Ordinal)) SavedMod(path, inside + " > " + e.Name, copy, size, nested);
+                        }
+                    }
                     catch (InvalidDataException) { }
                     finally { Zip.Return(copy); }
                 }

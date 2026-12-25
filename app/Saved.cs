@@ -234,34 +234,6 @@ namespace BountyLens
             return list;
         }
 
-        // Mod files that are not in a mods folder: downloads, the desktop, the recycle bin.
-        Dictionary<string, object> LooseCode(string path, Zip zip)
-        {
-            Saved saved = new Saved();
-            byte[] buffer = new byte[65536];
-            if (new FileInfo(path).Length > 12 << 20) return null; // cheats are small, server programs and installers are not
-            foreach (ZipItem e in zip.Entries)
-                if (e.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(zip, e, saved, ref buffer);
-                else if (e.FullName.StartsWith("META-INF/", StringComparison.Ordinal) && e.FullName.EndsWith(".jar", StringComparison.Ordinal) && e.Length < 12000000)
-                {
-                    byte[] copy = Zip.Borrow((int)e.Length);
-                    try
-                    {
-                        using (Zip nested = new Zip(copy, zip.Read(e, ref copy)))
-                            foreach (ZipItem n in nested.Entries) if (n.FullName.EndsWith(".class", StringComparison.Ordinal)) CodeEntry(nested, n, saved, ref buffer);
-                    }
-                    catch (InvalidDataException) { }
-                    finally { Zip.Return(copy); }
-                }
-            List<object> worth = Worth(saved);
-            if (worth.Count == 0) return null;
-            Dictionary<string, object> d = new Dictionary<string, object>();
-            d["path"] = Redact(path); d["does"] = worth;
-            using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (System.Security.Cryptography.SHA1 h = System.Security.Cryptography.SHA1.Create()) d["sha1"] = BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
-            return d;
-        }
-
         // ---- code that hides under the name of a normal mod ----
 
         readonly ConcurrentDictionary<string, Dictionary<string, bool>> jarFolders = new ConcurrentDictionary<string, Dictionary<string, bool>>(StringComparer.OrdinalIgnoreCase);

@@ -346,6 +346,10 @@ namespace BountyLens
                     if (rule == "" || rule != "agent" && (IsSigned(path) || Own(path))) return;
                     Dictionary<string, object> d = new Dictionary<string, object>();
                     d["path"] = Redact(path); d["rule"] = rule;
+                    string before = NameBefore(path);
+                    if (before != "") d["was"] = Redact(before);
+                    FileInfo f = new FileInfo(path);
+                    d["time"] = Millis(f.CreationTimeUtc > f.LastWriteTimeUtc ? f.CreationTimeUtc : f.LastWriteTimeUtc);
                     lock (result) if (result.Count < 60) result.Add(d);
                 }
                 catch (Exception) { } // in use, or not a real program

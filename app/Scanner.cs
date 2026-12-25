@@ -138,11 +138,12 @@ namespace BountyLens
                 List<string> programs = Sorted(dropped, executed, started, zips);
                 Task<List<string>> streams = Task.Factory.StartNew(delegate { return Streams(dropped); }, TaskCreationOptions.LongRunning);
                 Task<List<object>> loose = Task.Factory.StartNew(delegate { return Loose(zips); }, TaskCreationOptions.LongRunning);
+                Task<List<object>> masked = Task.Factory.StartNew(delegate { return Masked(programs); }, TaskCreationOptions.LongRunning);
                 Task<List<object>> renamed = Task.Factory.StartNew(delegate { return Renamed(programs); }, TaskCreationOptions.LongRunning);
                 List<object> inside = Inside(programs);
                 leftovers.InsertRange(0, old.Result);
                 lock (result) result["leftovers"] = leftovers;
-                lock (result) { result["renamed"] = renamed.Result; result["inside"] = inside; result["streams"] = streams.Result; result["loose"] = loose.Result; }
+                lock (result) { result["renamed"] = renamed.Result; result["inside"] = inside; result["masked"] = masked.Result; result["streams"] = streams.Result; result["loose"] = loose.Result; }
                 return executed;
             });
             for (int i = 0; i < 4; i++) if (System.Threading.Interlocked.Decrement(ref left[i]) == 0) Finished(i);
@@ -372,7 +373,10 @@ namespace BountyLens
             }
         }
 
-        Dictionary<string, object> ReadJar(string file)
+        Dictionary<string, object> ReadJar(string file) { return ReadMod(file, false, null, 0); }
+
+        // "kept": the file is not in a mods folder, so it does not explain any code in the game. It can also be inside a zip, then its bytes are given.
+        Dictionary<string, object> ReadMod(string file, bool kept, byte[] given, int givenLength)
         {
             string sha1;
             int classes = 0, scrambled = 0, lookalike = 0;
@@ -390,7 +394,7 @@ namespace BountyLens
             byte[] buffer = Zip.Borrow(65536), content = null;
             try
             {
-            using (FileStream s = new FileStream(Long(file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
+            using (Stream s = given != null ? (Stream)new MemoryStream(given, 0, givenLength) : new FileStream(Long(file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan))
             {
                 Stream whole = s;
                 if (s.Length < 12 << 20) // one read of the disk serves both the fingerprint and the contents
@@ -406,8 +410,8 @@ namespace BountyLens
                 {
                     using (Zip zip = content != null ? new Zip(content, (int)whole.Length) : new Zip(whole, false))
                     {
-                        jarPrints[file] = sha1;
-                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer, file, rooms);
+                        if (!kept) jarPrints[file] = sha1;
+                        ReadEntries(zip, ids, packages, 0, wanted, modules, saved, ref buffer, kept ? null : file, rooms);
                         foreach (ZipItem e in zip.Entries)
                         {
                             string name = e.Name;
@@ -447,7 +451,7 @@ namespace BountyLens
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["path"] = Redact(file);
             d["sha1"] = sha1;
-            try { d["size"] = new FileInfo(Long(file)).Length; } catch (IOException) { }
+            try { d["size"] = given != null ? givenLength : new FileInfo(Long(file)).Length; } catch (IOException) { }
             d["ids"] = ids;
             d["packages"] = new List<string>(packages.Keys);
             d["modules"] = new List<string>(modules.Keys);
@@ -460,8 +464,8 @@ namespace BountyLens
             d["traits"] = traits;
             d["does"] = Worth(saved); d["habits"] = saved.Habits;
             d["whole"] = new List<string>(saved.Whole.Keys);
-            if (codeClock.ElapsedMilliseconds > CodeTime) System.Threading.Interlocked.Increment(ref codeLate);
-            jarFolders[file] = packages; jarNames[file] = saved.Names.ToArray();
+            if (!kept && codeClock.ElapsedMilliseconds > CodeTime) System.Threading.Interlocked.Increment(ref codeLate);
+            if (!kept) { jarFolders[file] = packages; jarNames[file] = saved.Names.ToArray(); }
             d["late"] = newest == DateTime.MinValue ? 0 : (int)Math.Max(0, (newest - File.GetLastWriteTimeUtc(Long(file))).TotalDays); // a file cannot be older than what is inside it
             d["scrambled"] = classes == 0 ? 0 : (double)scrambled / classes;
             return d;

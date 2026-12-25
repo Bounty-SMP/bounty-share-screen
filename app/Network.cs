@@ -178,6 +178,7 @@ namespace BountyLens
 
         void NoteLibraries(string jar, Zip zip, string inner)
         {
+            if (jar == null) return;
             foreach (ZipItem e in zip.Entries)
                 if (e.Length > 1024 && e.Length < 200000000 && e.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     packedLibraries.Add(new Packed1 { Jar = jar, Entry = e.FullName, Inner = inner, Length = e.Length });

@@ -1999,7 +1999,7 @@ namespace BountyLens
             return result;
         }
 
-        List<string> Programs(string root, int depth, int cap, bool onlyPrograms)
+        List<string> Programs(string root, int depth, int cap, bool onlyPrograms, bool newestFirst = false)
         {
             List<string> result = new List<string>();
             Queue<KeyValuePair<string, int>> queue = new Queue<KeyValuePair<string, int>>();
@@ -2019,9 +2019,21 @@ namespace BountyLens
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 if (item.Value < depth)
-                    foreach (string d in SafeDirs(item.Key)) queue.Enqueue(new KeyValuePair<string, int>(d, item.Value + 1));
+                    foreach (string d in newestFirst ? NewestDirs(item.Key) : SafeDirs(item.Key)) queue.Enqueue(new KeyValuePair<string, int>(d, item.Value + 1));
             }
             return result;
+        }
+
+        // A folder with thousands of old files must not hide a new one.
+        static string[] NewestDirs(string path)
+        {
+            try
+            {
+                DirectoryInfo[] all = new DirectoryInfo(Long(path)).GetDirectories();
+                Array.Sort(all, delegate(DirectoryInfo a, DirectoryInfo b) { return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc); });
+                return Array.ConvertAll(all, delegate(DirectoryInfo d) { return Path.Combine(path, d.Name); });
+            }
+            catch (Exception) { return SafeDirs(path); }
         }
 
         static string[] SafeDirs(string path)

@@ -114,10 +114,24 @@ namespace BountyLens
             return "";
         }
 
+        // Temporary folders named after a cheat. They stay when the files in them are gone.
+        void LoaderFolders(List<object> found)
+        {
+            if (Names.Length == 0) return;
+            List<DirectoryInfo> named = new List<DirectoryInfo>();
+            foreach (string temp in new string[] { Path.Combine(localAppData, "Temp"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp") })
+                try { foreach (string d in Directory.EnumerateDirectories(temp)) if (CheatNames.IsMatch(Path.GetFileName(d))) named.Add(new DirectoryInfo(d)); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            named.Sort(delegate(DirectoryInfo a, DirectoryInfo b) { return b.CreationTimeUtc.CompareTo(a.CreationTimeUtc); });
+            for (int i = 0; i < named.Count && i < 60; i++) Trace(found, "folder", Redact(named[i].FullName), Millis(named[i].CreationTimeUtc));
+        }
+
         // Unsigned programs with a borrowed name, or locked against reading.
         List<object> Masked(List<string> programs)
         {
             List<object> found = new List<object>();
+            LoaderFolders(found);
             Stopwatch clock = Stopwatch.StartNew();
             Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string file)
             {

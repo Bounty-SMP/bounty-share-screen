@@ -60,7 +60,7 @@ namespace BountyLens
             }
             List<string> order = new List<string>(places.Keys);
             List<string>[] parts = new List<string>[order.Count];
-            Parallel.For(0, order.Count, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(int i) { parts[i] = Programs(order[i], places[order[i]], 5000, false); });
+            Parallel.For(0, order.Count, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(int i) { parts[i] = Programs(order[i], places[order[i]], 20000, false, true); });
             Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             foreach (List<string> part in parts)
                 foreach (string f in part)
@@ -191,7 +191,7 @@ namespace BountyLens
 
         sealed class Candidate { public string Path; public DateTime Time; public bool Later; public long Size; }
 
-        // People's own folders come before temporary and app data ones, small files before huge ones and new files before old ones, so a limit only drops the least likely.
+        // New files and people's own folders come before old temporary and app data ones, small files before huge ones and new files before old ones, so a limit only drops the least likely.
         static List<string> Newest(List<Candidate> all, int most)
         {
             all.Sort(delegate(Candidate a, Candidate b) { return a.Later != b.Later ? a.Later.CompareTo(b.Later) : b.Time.CompareTo(a.Time); });
@@ -247,6 +247,7 @@ namespace BountyLens
                 if (!seen.ContainsKey(path) && Path.GetFileName(path).IndexOf("ShareScreen", StringComparison.OrdinalIgnoreCase) < 0) { seen[path] = true; unique.Add(path); }
             Stopwatch clock = Stopwatch.StartNew();
             int late = 0;
+            List<Candidate> odd = new List<Candidate>();
             Parallel.ForEach(unique, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
                 try
@@ -258,16 +259,29 @@ namespace BountyLens
                     {
                         // Not a program by name. Ordinary media and the data of installed apps are left alone.
                         if (ordinary.IsMatch(ext) || path.StartsWith(localAppData, StringComparison.OrdinalIgnoreCase) && !inTemp) return;
-                        if (clock.ElapsedMilliseconds > 15000) { System.Threading.Interlocked.Increment(ref late); return; }
-                        string kind = Kind(path);
-                        program = kind == "program"; zip = kind == "zip";
-                        if (!program && !zip) return;
+                        Candidate o = Offer(path, 400, 60L << 20);
+                        if (o != null) lock (odd) odd.Add(o);
+                        return;
                     }
                     Candidate c = Offer(path, 400, 60L << 20);
                     if (c == null) return;
-                    c.Later = c.Size > 15 << 20 || inTemp || path.StartsWith(localAppData, StringComparison.OrdinalIgnoreCase) || path.StartsWith(appData, StringComparison.OrdinalIgnoreCase);
+                    c.Later = c.Size > 15 << 20 || c.Time < DateTime.UtcNow.AddDays(-30) && (inTemp || path.StartsWith(localAppData, StringComparison.OrdinalIgnoreCase) || path.StartsWith(appData, StringComparison.OrdinalIgnoreCase));
                     if (program) lock (programs) programs.Add(c);
                     if (zip) lock (archives) archives.Add(c);
+                }
+                catch (Exception) { } // in use, or a name Windows will not open
+            });
+            // Newest first, so what came in last is always looked at. One worker at a time takes the next file.
+            odd.Sort(delegate(Candidate a, Candidate b) { return b.Time.CompareTo(a.Time); });
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(odd, true), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(Candidate c)
+            {
+                if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref late); return; }
+                try
+                {
+                    string kind = Kind(c.Path);
+                    if (kind == "") return;
+                    c.Later = c.Size > 15 << 20 || c.Path.StartsWith(profile, StringComparison.OrdinalIgnoreCase) && c.Time < DateTime.UtcNow.AddDays(-30);
+                    if (kind == "program") lock (programs) programs.Add(c); else lock (archives) archives.Add(c);
                 }
                 catch (Exception) { } // in use, or a name Windows will not open
             });

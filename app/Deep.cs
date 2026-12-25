@@ -350,7 +350,7 @@ namespace BountyLens
                     if (before != "") d["was"] = Redact(before);
                     FileInfo f = new FileInfo(path);
                     d["time"] = Millis(f.CreationTimeUtc > f.LastWriteTimeUtc ? f.CreationTimeUtc : f.LastWriteTimeUtc);
-                    lock (result) if (result.Count < 60) result.Add(d);
+                    lock (result) if (result.Count < 200) result.Add(d);
                 }
                 catch (Exception) { } // in use, or not a real program
             });

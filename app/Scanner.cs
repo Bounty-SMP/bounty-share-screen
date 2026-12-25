@@ -133,7 +133,8 @@ namespace BountyLens
                 List<string> executed = includeSystem ? Executed() : new List<string>();
                 List<object> leftovers = new List<object>();
                 List<string> started = includeSystem ? Started(leftovers) : new List<string>();
-                lock (result) result["executed"] = executed;
+                List<object> times = RanAt();
+                lock (result) { result["executed"] = executed; result["ranAt"] = times; }
                 List<string> dropped = places.Result, zips = new List<string>();
                 List<string> programs = Sorted(dropped, executed, started, zips);
                 Task<List<string>> streams = Task.Factory.StartNew(delegate { return Streams(dropped); }, TaskCreationOptions.LongRunning);
@@ -1902,7 +1903,12 @@ namespace BountyLens
                         foreach (string g in root.GetSubKeyNames())
                             using (RegistryKey count = root.OpenSubKey(g + "\\Count"))
                                 if (count != null)
-                                    foreach (string n in count.GetValueNames()) Keep(seen, Rot13(n));
+                                    foreach (string n in count.GetValueNames())
+                                    {
+                                        Keep(seen, Rot13(n));
+                                        byte[] b = count.GetValue(n) as byte[];
+                                        if (b != null && b.Length >= 68) Ran(Rot13(n), Filetime(b, 60), BitConverter.ToInt32(b, 4));
+                                    }
                 using (RegistryKey store = Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store"))
                     if (store != null)
                         foreach (string n in store.GetValueNames()) Keep(seen, n);
@@ -1918,7 +1924,8 @@ namespace BountyLens
                 string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
                 using (RegistryKey bam = Registry.LocalMachine.OpenSubKey("SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings\\" + sid))
                     if (bam != null)
-                        foreach (string n in bam.GetValueNames()) Keep(seen, n);
+                        foreach (string n in bam.GetValueNames())
+                            Keep(seen, n); // no time: it is not clear if that one is the start or the end
             }
             catch (System.Security.SecurityException) { notes.Add("Windows did not allow reading the recent program record."); }
             try
@@ -1930,12 +1937,56 @@ namespace BountyLens
                     using (StreamReader r = new StreamReader(s))
                     {
                         string line;
-                        while ((line = r.ReadLine()) != null) Keep(seen, line.Split('|')[0]);
+                        while ((line = r.ReadLine()) != null)
+                        {
+                            string[] part = line.Split('|');
+                            Keep(seen, part[0]);
+                            DateTime at;
+                            if (part.Length > 1 && DateTime.TryParse(part[1], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out at)) Ran(part[0], at, 0);
+                        }
                     }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { } // not every PC lets a normal user read it
             return new List<string>(seen.Keys);
+        }
+
+        // When Windows last saw a program start, and how often. Same files as the list of programs that were run.
+        readonly Dictionary<string, object[]> ran = new Dictionary<string, object[]>(StringComparer.OrdinalIgnoreCase);
+
+        static DateTime Filetime(byte[] b, int at)
+        {
+            long t = BitConverter.ToInt64(b, at);
+            return t > 0 && t < 2650467743999999999L ? DateTime.FromFileTimeUtc(t) : DateTime.MinValue;
+        }
+
+        void Ran(string path, DateTime time, int count)
+        {
+            if (time < DateTime.UtcNow.AddDays(-365) || time > DateTime.UtcNow.AddDays(1)) return;
+            if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) return;
+            object[] old;
+            if (!ran.TryGetValue(path, out old)) ran[path] = new object[] { time, count };
+            else { if (time > (DateTime)old[0]) old[0] = time; if (count > (int)old[1]) old[1] = count; }
+        }
+
+        List<object> RanAt()
+        {
+            List<KeyValuePair<string, object[]>> all = new List<KeyValuePair<string, object[]>>(ran);
+            all.Sort(delegate(KeyValuePair<string, object[]> a, KeyValuePair<string, object[]> b) { return ((DateTime)b.Value[0]).CompareTo((DateTime)a.Value[0]); });
+            List<object> list = new List<object>();
+            foreach (KeyValuePair<string, object[]> r in all)
+            {
+                if (list.Count >= 1500) break;
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["value"] = Redact(r.Key); d["time"] = Millis((DateTime)r.Value[0]); d["count"] = r.Value[1];
+                // Only for new ones on a normal drive: a network or USB path can take long, and an old one says nothing.
+                string p = r.Key;
+                bool fixedDrive = false;
+                try { fixedDrive = p.Length > 3 && p[1] == ':' && new DriveInfo(p.Substring(0, 1)).DriveType == DriveType.Fixed; } catch (ArgumentException) { }
+                if (fixedDrive && (DateTime)r.Value[0] > DateTime.UtcNow.AddDays(-14)) d["gone"] = !File.Exists(p);
+                list.Add(d);
+            }
+            return list;
         }
 
         void Keep(Dictionary<string, bool> seen, string path)

@@ -329,7 +329,7 @@ namespace BountyLens
                     List<string> folders = new List<string>();
                     foreach (string f in left.Keys) if (jar.Value.ContainsKey(f)) folders.Add(f);
                     if (folders.Count == 0) continue;
-                    if (clock.ElapsedMilliseconds > 15000) { skip.Clear(); left.Clear(); notes.Add("Not all loaded code was compared with the mod files (out of time)."); break; }
+                    if (clock.ElapsedMilliseconds > 15000 || since.ElapsedMilliseconds > postUntil) { skip.Clear(); left.Clear(); notes.Add("Not all loaded code was compared with the mod files (out of time)."); break; }
                     try
                     {
                         // A file that was changed after the start is not what the game has loaded.

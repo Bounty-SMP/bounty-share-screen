@@ -237,7 +237,7 @@ namespace BountyLens
         public static string TimeLeft(double seconds, bool sending)
         {
             double left = Usual - seconds;
-            if (left < -Usual) return "Still working, there is a lot to check on this PC";
+            if (left < -Usual) return "Still working, this can take up to 2 minutes";
             if (sending || left < 4) return "Almost done";
             return "About " + (int)(Math.Ceiling(left / 5) * 5) + " seconds left";
         }

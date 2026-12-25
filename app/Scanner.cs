@@ -67,27 +67,52 @@ namespace BountyLens
         // Called with a part's number (0 game, 1 mods, 2 history, 3 files) when that part is done.
         public Action<int> Finished = delegate { };
 
+        // One slow check must never hold back the rest: what is ready by then is sent, and staff see what is missing.
+        internal static int GameTime = 70000, ScanTime = 90000, Hurry = 20000, ModTime = 60000;
+        internal Action<string> Before = delegate { }; // for tests
+        readonly Stopwatch since = Stopwatch.StartNew();
+        readonly Dictionary<string, long> took = new Dictionary<string, long>();
+        long postUntil = long.MaxValue; // when the comparing at the end has to be done
+        readonly Dictionary<string, Func<object>> soFar = new Dictionary<string, Func<object>>(); // what a check that is late already has
+        static List<T> CopyOf<T>(List<T> list) { lock (list) return new List<T>(list); }
+        void Took(string what, long from) { lock (took) took[what] = since.ElapsedMilliseconds - from; }
+
         // Everything runs side by side, so a scan takes about as long as its slowest check.
         public Dictionary<string, object> Run(string[] needles, bool includeSystem)
         {
             Progress("Looking at the running game", 0.05);
             // The game gets the processor first, so the scan does not make it stutter.
             try { using (Process self = Process.GetCurrentProcess()) self.PriorityClass = ProcessPriorityClass.BelowNormal; } catch (Exception) { }
+            System.Threading.ThreadPool.SetMinThreads(32, 32); // the checks wait for each other's helpers, and Windows adds those slowly
+            since.Restart();
             OtherDrives = includeSystem;
             List<string> gameDirs = new List<string>();
-            List<KeyValuePair<int, string>> games = includeSystem ? Games(gameDirs) : new List<KeyValuePair<int, string>>();
+            List<KeyValuePair<int, string>> games = new List<KeyValuePair<int, string>>();
+            if (includeSystem)
+            {
+                List<string> dirs = new List<string>();
+                Task<List<KeyValuePair<int, string>>> asking = Task.Factory.StartNew(delegate { Before("games"); return Games(dirs); }, TaskCreationOptions.LongRunning);
+                if (asking.Wait(15000)) { games = asking.Result; gameDirs.AddRange(dirs); }
+                else gaps.Add("Windows took too long to say which games are open.");
+            }
             Dictionary<string, object> result = new Dictionary<string, object>();
             int[] left = { 1, 1, 1, 1 }; // each part is held open until all its checks have been started
             List<Task> all = new List<Task>();
+            Dictionary<string, object> open = new Dictionary<string, object>(); // checks that are not done, with what stands in for them
+            bool closed = false;
+            Action<string, object> put = delegate(string key, object value) { lock (result) if (!closed) result[key] = value; };
             Action<int, string, object, Func<object>> check = delegate(int part, string key, object nothing, Func<object> work)
             {
                 System.Threading.Interlocked.Increment(ref left[part]);
+                lock (result) open[key] = nothing;
                 all.Add(Task.Factory.StartNew(delegate
                 {
                     object value = nothing;
-                    try { value = work(); }
+                    long from = since.ElapsedMilliseconds;
+                    try { Before(key); value = work(); }
                     catch (Exception e) { gaps.Add("The check '" + key + "' failed: " + e.GetType().Name); }
-                    lock (result) result[key] = value;
+                    Took(key, from);
+                    lock (result) { if (closed) return; result[key] = value; open.Remove(key); }
                     if (System.Threading.Interlocked.Decrement(ref left[part]) == 0) Finished(part);
                 }, TaskCreationOptions.LongRunning));
             };
@@ -133,44 +158,77 @@ namespace BountyLens
                 List<string> executed = includeSystem ? Executed() : new List<string>();
                 List<object> leftovers = new List<object>();
                 List<string> started = includeSystem ? Started(leftovers) : new List<string>();
-                List<object> times = RanAt();
-                lock (result) { result["executed"] = executed; result["ranAt"] = times; }
+                put("executed", executed); put("ranAt", RanAt());
                 List<string> dropped = places.Result, zips = new List<string>();
                 List<string> programs = Sorted(dropped, executed, started, zips);
-                Task<List<string>> streams = Task.Factory.StartNew(delegate { return Streams(dropped); }, TaskCreationOptions.LongRunning);
-                Task<List<object>> loose = Task.Factory.StartNew(delegate { return Loose(zips); }, TaskCreationOptions.LongRunning);
-                Task<List<object>> masked = Task.Factory.StartNew(delegate { return Masked(programs); }, TaskCreationOptions.LongRunning);
-                Task<List<object>> renamed = Task.Factory.StartNew(delegate { return Renamed(programs); }, TaskCreationOptions.LongRunning);
-                List<object> inside = Inside(programs);
+                // Each part is stored when it is done, so a slow one does not hold back the others.
+                Action<string, Func<object>> also = null;
+                List<Task> parts = new List<Task>();
+                also = delegate(string key, Func<object> work) { parts.Add(Task.Factory.StartNew(delegate { Before(key); put(key, work()); }, TaskCreationOptions.LongRunning)); };
+                also("streams", delegate { return Streams(dropped); });
+                also("loose", delegate { return Loose(zips); });
+                also("masked", delegate { return Masked(programs); });
+                also("renamed", delegate { return Renamed(programs); });
+                put("inside", Inside(programs));
                 leftovers.InsertRange(0, old.Result);
-                lock (result) result["leftovers"] = leftovers;
-                lock (result) { result["renamed"] = renamed.Result; result["inside"] = inside; result["masked"] = masked.Result; result["streams"] = streams.Result; result["loose"] = loose.Result; }
+                put("leftovers", leftovers);
+                Task.WaitAll(parts.ToArray());
                 return executed;
             });
             for (int i = 0; i < 4; i++) if (System.Threading.Interlocked.Decrement(ref left[i]) == 0) Finished(i);
-            Task.WaitAll(all.ToArray());
-            try { Unfiled((List<object>)result["processes"]); }
+            if (!Task.WaitAll(all.ToArray(), Hurry))
+            {
+                // A game that uses the whole processor would starve the scan.
+                try { using (Process self = Process.GetCurrentProcess()) self.PriorityClass = ProcessPriorityClass.Normal; } catch (Exception) { }
+                Task.WaitAll(all.ToArray(), Math.Max(1000, ScanTime - (int)since.ElapsedMilliseconds));
+            }
+            Dictionary<string, object> done; // late checks do not know this one
+            lock (result)
+            {
+                closed = true;
+                foreach (KeyValuePair<string, object> late in open)
+                {
+                    Func<object> some;
+                    bool has = result.ContainsKey(late.Key);
+                    lock (soFar) soFar.TryGetValue(late.Key, out some);
+                    gaps.Add("The check '" + late.Key + "' took too long and was " + (has || some != null ? "not finished." : "left out."));
+                    if (!has) result[late.Key] = some != null ? some() : late.Value;
+                }
+                done = new Dictionary<string, object>(result);
+            }
+            for (int i = 0; i < 4; i++) if (left[i] > 0) Finished(i);
+            if (since.ElapsedMilliseconds > 45000)
+            {
+                List<KeyValuePair<string, long>> slow;
+                lock (took) slow = new List<KeyValuePair<string, long>>(took);
+                slow.Sort(delegate(KeyValuePair<string, long> a, KeyValuePair<string, long> b) { return b.Value.CompareTo(a.Value); });
+                List<string> most = new List<string>();
+                foreach (KeyValuePair<string, long> s in slow) if (most.Count < 6) most.Add(s.Key + " " + s.Value / 1000 + " s");
+                notes.Add("A slow scan: " + since.ElapsedMilliseconds / 1000 + " s on " + Environment.ProcessorCount + " processor threads. Slowest: " + string.Join(", ", most.ToArray()) + ".");
+            }
+            postUntil = since.ElapsedMilliseconds + 15000;
+            try { Unfiled((List<object>)done["processes"]); }
             catch (Exception e) { notes.Add("Could not compare the changes to Minecraft with the mod files: " + e.GetType().Name); }
-            try { Hiding((List<object>)result["processes"]); }
+            try { Hiding((List<object>)done["processes"]); }
             catch (Exception e) { notes.Add("Could not compare the loaded code with the mod files: " + e.GetType().Name); }
             Zip.Forget();
             if (codeLate > 0) notes.Add("The code of " + codeLate + " mod files was not looked into (out of time).");
-            try { result["fromMods"] = FromMods(); }
+            try { done["fromMods"] = FromMods(); }
             catch (Exception e) { notes.Add("Could not compare the libraries in the game with the mod files: " + e.GetType().Name); }
-            result["looseMods"] = looseMods;
+            done["looseMods"] = CopyOf(looseMods);
 
-            result["deletedAt"] = deletedAt;
-            result["binChanged"] = binChanged;
+            done["deletedAt"] = CopyOf(deletedAt);
+            done["binChanged"] = binChanged;
             // Times only, so the server can tell what changed after staff asked.
-            result["booted"] = includeSystem ? Millis(DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64())) : 0L; // counts sleep too
-            result["os"] = Environment.OSVersion.Version.ToString();
-            result["now"] = Millis(DateTime.UtcNow); // taken last, so it matches the moment of upload
+            done["booted"] = includeSystem ? Millis(DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64())) : 0L; // counts sleep too
+            done["os"] = Environment.OSVersion.Version.ToString();
+            done["now"] = Millis(DateTime.UtcNow); // taken last, so it matches the moment of upload
             if (notLooked > 0) notes.Add(notLooked + " older program files were not looked into (out of time).");
-            result["played"] = played; result["missingLogs"] = missingLogs;
-            result["notes"] = notes;
-            result["gaps"] = gaps;
+            done["played"] = played; done["missingLogs"] = CopyOf(missingLogs);
+            done["notes"] = CopyOf<string>(notes);
+            done["gaps"] = CopyOf<string>(gaps);
             Progress("Sending results", 0.96);
-            return result;
+            return done;
         }
 
         // ---- game settings and game file ----
@@ -328,13 +386,30 @@ namespace BountyLens
                 foreach (string folder in OwnMods(Path.Combine(appData, launcher), 0))
                     foreach (string file in Programs(folder, 6, 2000, false)) if (!files.Contains(file)) files.Add(file);
             if (files.Count > 8000) { gaps.Add("Too many mod files; some were not checked."); files.RemoveRange(8000, files.Count - 8000); }
-            object[] read = new object[files.Count];
-            Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(int i)
+            // Some players have thousands. The open game and files named like a cheat come first, then the newest.
+            List<string> now = new List<string>();
+            lock (gameDirs) foreach (string g in gameDirs) if (g != "") now.Add(g.TrimEnd('\\') + "\\");
+            Dictionary<string, long> rank = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (string f in files)
             {
+                long when = 0;
+                try { when = File.GetLastWriteTimeUtc(Long(f)).Ticks; } catch (Exception) { }
+                bool here = now.Exists(delegate(string g) { return f.StartsWith(g, StringComparison.OrdinalIgnoreCase); });
+                rank[f] = here ? long.MaxValue : CheatNames.IsMatch(Path.GetFileName(f)) ? long.MaxValue - 1 : when;
+            }
+            files.Sort(delegate(string a, string b) { int c = rank[b].CompareTo(rank[a]); return c != 0 ? c : string.CompareOrdinal(a, b); });
+            object[] read = new object[files.Count];
+            lock (soFar) soFar["mods"] = delegate { return FirstMods(read); };
+            int turn = -1, late = 0;
+            Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(int any)
+            {
+                int i = System.Threading.Interlocked.Increment(ref turn); // in our order, not in blocks
                 string file = files[i];
+                if (since.ElapsedMilliseconds > ModTime && rank[file] < long.MaxValue - 1) { System.Threading.Interlocked.Increment(ref late); return; }
                 bool jar = file.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
                 try
                 {
+                    if (i == 5) Before("one mod");
                     if (!jar && !LooksLikeJar(file)) return;
                     Dictionary<string, object> d = ReadJar(file);
                     d["disguised"] = !jar;
@@ -343,6 +418,12 @@ namespace BountyLens
                 }
                 catch (Exception e) { gaps.Add("Could not read " + Redact(file) + ": " + e.GetType().Name); }
             });
+            if (late > 0) gaps.Add(late + " older mod files outside the open game were not looked at (out of time).");
+            return FirstMods(read);
+        }
+
+        List<object> FirstMods(object[] read)
+        {
             List<object> found = new List<object>();
             foreach (object d in read)
             {
@@ -558,8 +639,9 @@ namespace BountyLens
                 }
                 catch (Exception e) { notes.Add("Could not read game logs: " + e.GetType().Name); }
             }
-            played = new Dictionary<string, object>();
-            played["games"] = games; played["mods"] = onServer;
+            Dictionary<string, object> all = new Dictionary<string, object>();
+            all["games"] = games; all["mods"] = onServer;
+            played = all;
             return new List<string>(ids.Keys);
         }
 
@@ -585,7 +667,7 @@ namespace BountyLens
                 if (gone <= 0 || missingLogs.Count >= 20) continue;
                 Dictionary<string, object> o = new Dictionary<string, object>();
                 o["day"] = day.Key; o["gone"] = gone; o["of"] = most;
-                missingLogs.Add(o);
+                lock (missingLogs) missingLogs.Add(o);
             }
         }
         readonly List<object> missingLogs = new List<object>();
@@ -1290,6 +1372,7 @@ namespace BountyLens
         List<object> Processes(List<KeyValuePair<int, string>> games, string[] needles, List<string> gameDirs)
         {
             List<object> result = new List<object>();
+            lock (soFar) soFar["processes"] = delegate { return CopyOf(result); };
             try
             {
                 foreach (KeyValuePair<int, string> one in games)
@@ -1322,46 +1405,72 @@ namespace BountyLens
                     d["gameDir"] = Redact(gameDir); // tells mods in the open game apart from other installs
                     d["agents"] = agents;
                     d["modules"] = modules;
-                    Dictionary<string, object> deep = new Dictionary<string, object>(), times = new Dictionary<string, object>(), wiped = new Dictionary<string, object>(), unseen = new Dictionary<string, object>();
-                    List<string> gone = null, memory = null, unsigned = null, injected = null;
-                    List<object> hooks = null;
-                    Dictionary<string, object> classes = null;
-                    Parallel.Invoke(
-                        delegate { memory = ScanMemory(pid, needles); },
-                        delegate { gone = Gone(pid); unsigned = Unsigned(modules, pid); },
-                        delegate { injected = Injection(pid); },
-                        delegate { hooks = Hooks(pid, wiped); },
-                        delegate { Around(pid, cmd, d); },
-                        delegate { Deep(pid, deep); },
-                        delegate { Unseen(pid, unseen); },
-                        delegate { Timeline(pid, times); },
-                        delegate { classes = Classes(pid); },
-                        delegate { try { d["link"] = Connection(pid); } catch (Exception e) { lock (notes) notes.Add("Could not see what the game is connected to: " + e.GetType().Name); } });
-                    d["gone"] = gone;
-                    d["memoryHits"] = memory;
-                    d["unsigned"] = unsigned;
-                    d["injected"] = injected;
-                    d["hooks"] = hooks;
-                    d["classes"] = classes;
-                    foreach (KeyValuePair<string, object> r in deep) d[r.Key] = r.Value;
-                    foreach (KeyValuePair<string, object> r in times) d[r.Key] = r.Value;
-                    foreach (KeyValuePair<string, object> r in wiped) d[r.Key] = r.Value;
-                    foreach (KeyValuePair<string, object> r in unseen) d[r.Key] = r.Value;
+                    d["around"] = new List<object>();
+                    List<KeyValuePair<string, Task<Dictionary<string, object>>>> parts = new List<KeyValuePair<string, Task<Dictionary<string, object>>>>();
+                    Action<string, Action<Dictionary<string, object>>> part = delegate(string what, Action<Dictionary<string, object>> work)
+                    {
+                        parts.Add(new KeyValuePair<string, Task<Dictionary<string, object>>>(what, Task.Factory.StartNew(delegate
+                        {
+                            Dictionary<string, object> own = new Dictionary<string, object>();
+                            long from = since.ElapsedMilliseconds;
+                            Before("game " + what);
+                            work(own);
+                            Took("game " + what, from);
+                            return own;
+                        }, TaskCreationOptions.LongRunning)));
+                    };
+                    // A second open game gets its share of the time as well.
+                    Stopwatch waited = Stopwatch.StartNew();
+                    int share = Math.Max(5000, (GameTime - (int)since.ElapsedMilliseconds) / Math.Max(1, games.Count - result.Count));
+                    part("memory", delegate(Dictionary<string, object> o) { o["memoryHits"] = MemoryFor(pid, needles, Math.Min(55000, share - 4000)); });
+                    part("libraries", delegate(Dictionary<string, object> o) { o["gone"] = Gone(pid); o["unsigned"] = Unsigned(modules, pid); });
+                    part("injection", delegate(Dictionary<string, object> o) { o["injected"] = Injection(pid); });
+                    part("hooks", delegate(Dictionary<string, object> o) { o["hooks"] = Hooks(pid, o); });
+                    part("surroundings", delegate(Dictionary<string, object> o) { Around(pid, cmd, o); });
+                    part("hidden code", delegate(Dictionary<string, object> o) { Deep(pid, o); });
+                    part("hiding places", delegate(Dictionary<string, object> o) { Unseen(pid, o); });
+                    part("times", delegate(Dictionary<string, object> o) { Timeline(pid, o); });
+                    part("loaded code", delegate(Dictionary<string, object> o) { o["classes"] = Classes(pid); });
+                    part("connection", delegate(Dictionary<string, object> o) { try { o["link"] = Connection(pid); } catch (Exception e) { notes.Add("Could not see what the game is connected to: " + e.GetType().Name); } });
+                    foreach (KeyValuePair<string, Task<Dictionary<string, object>>> p in parts)
+                    {
+                        try
+                        {
+                            if (!p.Value.Wait(Math.Max(1, share - (int)waited.ElapsedMilliseconds))) { gaps.Add("Looking at the open game (" + p.Key + ") took too long and was left out."); continue; }
+                            foreach (KeyValuePair<string, object> r in p.Value.Result) d[r.Key] = r.Value;
+                        }
+                        catch (AggregateException e) { gaps.Add("Looking at the open game (" + p.Key + ") failed: " + e.InnerException.GetType().Name); }
+                    }
                     d["javaOptions"] = JavaOptions(cmd);
-                    d["modsChanged"] = ChangedSinceStart(pid, gameDirs);
+                    // The rest looks at files, so it has a limit too and only touches its own copy.
+                    Dictionary<string, object> files = new Dictionary<string, object>();
+                    files["gameDir"] = d["gameDir"]; files["around"] = new List<object>((List<object>)d["around"]);
+                    if (d.ContainsKey("openJars")) files["openJars"] = d["openJars"];
+                    d.Remove("openJars");
+                    Task rest = Task.Factory.StartNew(delegate
+                    {
+                        Before("game files");
+                        files["modsChanged"] = ChangedSinceStart(pid, gameDirs);
+                        try
+                        {
+                            DateTime began;
+                            using (Process p = Process.GetProcessById(pid)) began = p.StartTime.ToUniversalTime();
+                            files["setBack"] = SetBack(began, gameDirs); files["logHole"] = LogHole(gameDir, began);
+                        }
+                        catch (Exception e) { notes.Add("Could not see if something was written over: " + e.GetType().Name); }
+                        List<object> extra = LaunchJars(cmd);
+                        OpenJars(files, extra);
+                        files["extraMods"] = extra;
+                        try { files["startedMods"] = Started(gameDir, pid); }
+                        catch (Exception e) { notes.Add("Could not read which mods the game started with: " + e.GetType().Name); }
+                    }, TaskCreationOptions.LongRunning);
                     try
                     {
-                        DateTime began;
-                        using (Process p = Process.GetProcessById(pid)) began = p.StartTime.ToUniversalTime();
-                        d["setBack"] = SetBack(began, gameDirs); d["logHole"] = LogHole(gameDir, began);
+                        if (rest.Wait(Math.Max(8000, share - (int)waited.ElapsedMilliseconds))) foreach (KeyValuePair<string, object> r in files) d[r.Key] = r.Value;
+                        else gaps.Add("Looking at the open game (files) took too long and was left out.");
                     }
-                    catch (Exception e) { lock (notes) notes.Add("Could not see if something was written over: " + e.GetType().Name); }
-                    List<object> extra = LaunchJars(cmd);
-                    OpenJars(d, extra);
-                    d["extraMods"] = extra;
-                    try { d["startedMods"] = Started(gameDir, pid); }
-                    catch (Exception e) { notes.Add("Could not read which mods the game started with: " + e.GetType().Name); }
-                    result.Add(d);
+                    catch (AggregateException e) { gaps.Add("Looking at the open game (files) failed: " + e.InnerException.GetType().Name); }
+                    lock (result) result.Add(d);
                 }
             }
             catch (Exception e) { gaps.Add("Process check failed: " + e.GetType().Name); }
@@ -1383,7 +1492,9 @@ namespace BountyLens
 
         // Read-only search for the server's strings. Nothing is copied off the PC except which strings matched.
         // All strings are searched in one pass (Aho-Corasick), with the game's memory split across the CPU cores.
-        List<string> ScanMemory(int pid, string[] needles)
+        List<string> ScanMemory(int pid, string[] needles) { return MemoryFor(pid, needles, 55000); }
+
+        List<string> MemoryFor(int pid, string[] needles, int limit)
         {
             List<string> hits = new List<string>();
             if (needles == null || needles.Length == 0) return hits;
@@ -1452,7 +1563,7 @@ namespace BountyLens
                 options.MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
                 Parallel.ForEach(work, options, delegate() { return new byte[chunk]; }, delegate(KeyValuePair<long, int> part, ParallelLoopState loop, byte[] buffer)
                 {
-                    if (timer.Elapsed.TotalSeconds > 180) { loop.Stop(); return buffer; }
+                    if (timer.ElapsedMilliseconds > limit) { loop.Stop(); return buffer; }
                     IntPtr read;
                     ReadProcessMemory(h, new IntPtr(part.Key), buffer, new IntPtr(part.Value), out read);
                     int count = (int)read.ToInt64(), state = 0;
@@ -1464,7 +1575,7 @@ namespace BountyLens
                     }
                     return buffer;
                 }, delegate(byte[] buffer) { });
-                if (timer.Elapsed.TotalSeconds > 180) gaps.Add("Memory check stopped early (took too long).");
+                if (timer.ElapsedMilliseconds > limit) gaps.Add("Memory check stopped early (took too long).");
                 if (readTotal == 0) gaps.Add("Memory check read nothing.");
                 for (int n = 0; n < needles.Length; n++) if (seen[n]) hits.Add(needles[n]);
             }
@@ -1883,7 +1994,7 @@ namespace BountyLens
                         Dictionary<string, object> d = new Dictionary<string, object>();
                         d["path"] = name;
                         d["time"] = Millis(DateTime.FromFileTimeUtc(BitConverter.ToInt64(record, 16)));
-                        deletedAt.Add(d);
+                        lock (deletedAt) deletedAt.Add(d);
                     }
                     if (folder.Value < 4)
                         foreach (string next in Directory.GetDirectories(folder.Key))
@@ -2034,7 +2145,7 @@ namespace BountyLens
                             Dictionary<string, object> d = new Dictionary<string, object>();
                             d["path"] = Redact(original);
                             d["time"] = Millis(DateTime.FromFileTimeUtc(BitConverter.ToInt64(b, 16))); // when it was deleted
-                            deletedAt.Add(d);
+                            lock (deletedAt) deletedAt.Add(d);
                         }
                     }
                 }

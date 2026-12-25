@@ -199,7 +199,7 @@ namespace BountyLens
                 seen[data] = true;
                 string loader = null;
                 int n = 0;
-                for (long k = Long(data + first); k != 0 && n < 200000; k = Long(k + link), n++)
+                for (long k = Long(data + first); k != 0 && n < 200000 && clock.ElapsedMilliseconds < limit; k = Long(k + link), n++)
                 {
                     string name = Symbol(Long(k + named));
                     if (name == "" || name[0] == '[') continue;

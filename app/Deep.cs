@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -14,7 +14,6 @@ namespace BountyLens
 {
     public partial class Scanner
     {
-        int notLooked;
         public string[] Content = new string[0]; // what to look for inside program files; sent by the server for each scan
 
         [DllImport("psapi.dll", CharSet = CharSet.Unicode)] static extern int GetMappedFileNameW(IntPtr process, IntPtr address, StringBuilder name, int size);
@@ -335,24 +334,17 @@ namespace BountyLens
         void Inside(List<string> programs, List<object> result)
         {
             if (Content.Length == 0) return;
-            Stopwatch clock = Stopwatch.StartNew();
-            // One worker at a time takes the next file, so a limit only leaves out the end of the list.
-            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(programs, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
+            Each(programs, 68000, "older program files", delegate(string path)
             {
-                if (since.ElapsedMilliseconds > 68000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
-                try
-                {
-                    string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);
-                    if (rule == "" || rule != "agent" && (IsSigned(path) || Own(path))) return;
-                    Dictionary<string, object> d = new Dictionary<string, object>();
-                    d["path"] = Redact(path); d["rule"] = rule;
-                    string before = NameBefore(path);
-                    if (before != "") d["was"] = Redact(before);
-                    FileInfo f = new FileInfo(path);
-                    d["time"] = Millis(f.CreationTimeUtc > f.LastWriteTimeUtc ? f.CreationTimeUtc : f.LastWriteTimeUtc);
-                    lock (result) if (result.Count < 200) result.Add(d);
-                }
-                catch (Exception) { } // in use, or not a real program
+                string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);
+                if (rule == "" || rule != "agent" && (IsSigned(path) || Own(path))) return;
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["path"] = Redact(path); d["rule"] = rule;
+                string before = NameBefore(path);
+                if (before != "") d["was"] = Redact(before);
+                FileInfo f = new FileInfo(path);
+                d["time"] = Millis(f.CreationTimeUtc > f.LastWriteTimeUtc ? f.CreationTimeUtc : f.LastWriteTimeUtc);
+                lock (result) if (result.Count < 200) result.Add(d);
             });
         }
 

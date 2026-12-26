@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -35,34 +35,25 @@ namespace BountyLens
                 }
             Dictionary<string, string> titles = Titles(programs);
             Dictionary<int, bool> runners = new Dictionary<int, bool>();
-            Stopwatch clock = Stopwatch.StartNew();
-            Parallel.ForEach(programs.Keys, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
+            Each(programs.Keys, 60000, "running programs", delegate(string path)
             {
-                try
+                if (!File.Exists(path)) { Trace(found, "gone", Redact(path)); return; }
+                string name = Path.GetFileNameWithoutExtension(path), alias = Alias(path, name);
+                if (alias != "")
                 {
-                    if (!File.Exists(path)) { Trace(found, "gone", Redact(path)); return; }
-                    string name = Path.GetFileNameWithoutExtension(path), alias = Alias(path, name);
-                    if (alias != "")
-                    {
-                        Trace(found, "alias", Redact(path), 0, alias);
-                        if (alias.StartsWith("AutoHotkey", StringComparison.OrdinalIgnoreCase)) lock (runners) foreach (int id in programs[path]) runners[id] = true;
-                    }
-                    if (IsSigned(path)) return;
-                    if (titles.ContainsKey(path)) Trace(found, "title", Redact(path), 0, titles[path]);
-                    if (Regex.IsMatch(path, "\\\\(temp|downloads|desktop)\\\\", RegexOptions.IgnoreCase)) Trace(found, "loose", Redact(path));
-                    if (clock.ElapsedMilliseconds > 8000 || new FileInfo(path).Length > 64 << 20) return;
-                    byte[] bytes = Whole(path, 64 << 20);
-                    string rule = Rule(bytes, Content);
-                    if (rule == "") rule = Rule(bytes, Live);
-                    if (rule != "" && !Own(path)) Trace(found, "program", Redact(path), 0, rule);
-                    string script = Packed(bytes);
-                    if (script == "") return;
-                    rule = RunningRule(".ahk", script);
-                    Trace(found, "packed", Redact(path), 0, rule);
+                    Trace(found, "alias", Redact(path), 0, alias);
+                    if (alias.StartsWith("AutoHotkey", StringComparison.OrdinalIgnoreCase)) lock (runners) foreach (int id in programs[path]) runners[id] = true;
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                catch (ArgumentException) { }
+                if (IsSigned(path)) return;
+                if (titles.ContainsKey(path)) Trace(found, "title", Redact(path), 0, titles[path]);
+                if (Regex.IsMatch(path, "\\\\(temp|downloads|desktop)\\\\", RegexOptions.IgnoreCase)) Trace(found, "loose", Redact(path));
+                if (new FileInfo(path).Length > 200 << 20) return;
+                string[] inside = RuleSearch.Find(path, Searcher(Content), Searcher(Live), Searcher(PackedScript));
+                string rule = inside[0] != "" ? inside[0] : inside[1];
+                if (rule != "" && !Own(path)) Trace(found, "program", Redact(path), 0, rule);
+                if (inside[2] == "") return;
+                string script = Packed(Whole(path, 64 << 20));
+                if (script != "") Trace(found, "packed", Redact(path), 0, RunningRule(".ahk", script));
             });
             Try("running scripts", delegate { RunningScripts(runners, skip, found); });
             return found;
@@ -109,6 +100,7 @@ namespace BountyLens
         }
 
         // Macro scripts can be packed into a program. The script stays readable at the end of it.
+        static readonly string[] PackedScript = { "packed\n; <COMPILER: v" };
         static string Packed(byte[] bytes)
         {
             string text = Encoding.GetEncoding(28591).GetString(bytes);

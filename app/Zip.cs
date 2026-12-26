@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -203,6 +203,15 @@ namespace BountyLens
 
         void Fill()
         {
+            // Eight bytes at once. Those that do not fit are read again next time, with the same outcome.
+            if (at + 8 <= end)
+            {
+                if (count > 48) return;
+                bits |= BitConverter.ToUInt64(s, at) << count;
+                int more = 63 - count >> 3;
+                at += more; count += more * 8;
+                return;
+            }
             while (count <= 48)
             {
                 if (at < end) bits |= (ulong)s[at] << count;

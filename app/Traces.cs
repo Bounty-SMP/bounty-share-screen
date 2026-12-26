@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
@@ -546,28 +546,20 @@ namespace BountyLens
         {
             List<object> found = new List<object>();
             Regex tools = new Regex("auto ?clicker|cheat ?engine|injector|murgee|macro ?recorder", RegexOptions.IgnoreCase);
-            Stopwatch clock = Stopwatch.StartNew();
-            Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string file, ParallelLoopState state)
+            Each(programs, Math.Min(75000, Math.Max(60000, (int)since.ElapsedMilliseconds + 5000)), "older programs (for their first name)", delegate(string file)
             {
-                if (clock.ElapsedMilliseconds > 5000) { state.Stop(); return; }
                 if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return;
-                try
+                FileVersionInfo v = FileVersionInfo.GetVersionInfo(file);
+                string name = Path.GetFileName(file);
+                if (CheatNames.IsMatch(name) || tools.IsMatch(name)) return; // reported under its own name
+                foreach (string inside in new string[] { v.OriginalFilename, v.InternalName, v.ProductName, v.FileDescription })
                 {
-                    FileVersionInfo v = FileVersionInfo.GetVersionInfo(file);
-                    string name = Path.GetFileName(file);
-                    if (CheatNames.IsMatch(name) || tools.IsMatch(name)) return; // reported under its own name
-                    foreach (string inside in new string[] { v.OriginalFilename, v.InternalName, v.ProductName, v.FileDescription })
-                    {
-                        if (string.IsNullOrEmpty(inside) || inside.Length < 4) continue;
-                        string full = inside.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || inside.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? inside : inside + ".exe";
-                        if (!CheatNames.IsMatch(full) && !(tools.IsMatch(full) && file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) continue;
-                        Trace(found, "renamed", Redact(file), 0, Redact(full.Length > 100 ? full.Substring(0, 100) : full));
-                        break;
-                    }
+                    if (string.IsNullOrEmpty(inside) || inside.Length < 4) continue;
+                    string full = inside.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || inside.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? inside : inside + ".exe";
+                    if (!CheatNames.IsMatch(full) && !(tools.IsMatch(full) && file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) continue;
+                    Trace(found, "renamed", Redact(file), 0, Redact(full.Length > 100 ? full.Substring(0, 100) : full));
+                    break;
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                catch (ArgumentException) { }
             });
             return found;
         }

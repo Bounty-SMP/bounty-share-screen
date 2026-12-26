@@ -81,7 +81,7 @@ namespace BountyLens
         sealed class HabitList
         {
             readonly List<KeyValuePair<string, Regex>> rules = new List<KeyValuePair<string, Regex>>();
-            readonly RuleSearch words; // a text without any of these cannot fit a pattern
+            readonly WordSearch words; // a text without any of these cannot fit a pattern
             public bool Any { get { return rules.Count > 0; } }
             public HabitList(string[] list)
             {
@@ -91,10 +91,10 @@ namespace BountyLens
                     string[] parts = line.Split('\n'); string rule = parts[0];
                     int split = rule.IndexOf('=');
                     if (split <= 0) continue;
-                    all.Add(parts.Length > 1 ? parts[1] : "");
+                    all.AddRange((parts.Length > 1 ? parts[1] : "").Split('|'));
                     rules.Add(new KeyValuePair<string, Regex>(rule.Substring(0, split), new Regex(rule.Substring(split + 1), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled)));
                 }
-                if (all.Count > 0 && !all.Contains("")) words = new RuleSearch(new string[] { "words\n" + string.Join("|", all) }).AnyCase();
+                if (all.Count > 0 && !all.Contains("")) words = new WordSearch(all).AnyCase();
             }
             public string Of(string text)
             {

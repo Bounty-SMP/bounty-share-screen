@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -132,23 +132,18 @@ namespace BountyLens
         {
             List<object> found = new List<object>();
             LoaderFolders(found);
-            Stopwatch clock = Stopwatch.StartNew();
-            Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string file)
+            Each(programs, Math.Min(75000, Math.Max(60000, (int)since.ElapsedMilliseconds + 15000)), "older programs (for a false name)", delegate(string file)
             {
-                if (clock.ElapsedMilliseconds > 15000 || file.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) return;
-                try
-                {
-                    string before = NameBefore(file), shown = before == "" ? file : before;
-                    string locked = Locked(file);
-                    if (locked == null) return; // not a program
-                    bool java = Regex.IsMatch(shown, "\\\\javaw?\\.exe$", RegexOptions.IgnoreCase);
-                    // Some free builds of Java have no signature. Those have the rest of Java around them.
-                    bool borrowed = Borrowed.IsMatch(Path.GetFileName(shown)) && !(java && (Regex.IsMatch(shown, "\\\\bin\\\\[^\\\\]+$", RegexOptions.IgnoreCase) || File.Exists(Path.Combine(Path.GetDirectoryName(file), "jli.dll"))));
-                    if (!borrowed && locked == "" || IsSigned(file) || Own(file)) return;
-                    FileInfo f = new FileInfo(file);
-                    Trace(found, borrowed ? "borrowed" : "locked", Redact(shown), Millis(f.CreationTimeUtc > f.LastWriteTimeUtc ? f.CreationTimeUtc : f.LastWriteTimeUtc), (before == "" ? "" : "binned ") + locked);
-                }
-                catch (Exception) { } // in use, or gone
+                if (file.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) return;
+                string before = NameBefore(file), shown = before == "" ? file : before;
+                string locked = Locked(file);
+                if (locked == null) return; // not a program
+                bool java = Regex.IsMatch(shown, "\\\\javaw?\\.exe$", RegexOptions.IgnoreCase);
+                // Some free builds of Java have no signature. Those have the rest of Java around them.
+                bool borrowed = Borrowed.IsMatch(Path.GetFileName(shown)) && !(java && (Regex.IsMatch(shown, "\\\\bin\\\\[^\\\\]+$", RegexOptions.IgnoreCase) || File.Exists(Path.Combine(Path.GetDirectoryName(file), "jli.dll"))));
+                if (!borrowed && locked == "" || IsSigned(file) || Own(file)) return;
+                FileInfo f = new FileInfo(file);
+                Trace(found, borrowed ? "borrowed" : "locked", Redact(shown), Millis(f.CreationTimeUtc > f.LastWriteTimeUtc ? f.CreationTimeUtc : f.LastWriteTimeUtc), (before == "" ? "" : "binned ") + locked);
             });
             return found;
         }

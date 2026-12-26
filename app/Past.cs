@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -87,7 +87,7 @@ namespace BountyLens
                             try { FileInfo f = new FileInfo(Path.Combine(d, "Report.wer")); if (f.Exists) files.Add(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             files.Sort(delegate(FileInfo a, FileInfo b) { return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc); });
             Regex line = new Regex("(?:^0x[0-9a-f]+ - 0x[0-9a-f]+\\s+|^LoadedModule\\[\\d+\\]=)([a-z]:\\\\(?:[^\\r\\n]*\\\\)?temp\\\\[^\\r\\n]+?)\\s*$", RegexOptions.IgnoreCase | RegexOptions.Multiline);
-            for (int i = 0; i < files.Count && i < 40 && clock.ElapsedMilliseconds < 6000; i++)
+            for (int i = 0; i < files.Count && i < 40 && since.ElapsedMilliseconds < 45000; i++)
                 try
                 {
                     byte[] raw = Whole(files[i].FullName, 4 << 20);

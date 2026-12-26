@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -9,12 +9,35 @@ using System.Web.Script.Serialization;
 
 namespace BountyLens
 {
+    // What the server answers to a PIN: who asked, and the lists to compare this PC with.
     public class Claim
     {
         public string Token, Staff, Player;
-        public string[] Needles, Programs, Domains, Folders, Names, Commands, Content, Drivers, CheatIds, Scripts, Traits, Devices, Acts, JarActs, Live, Ours, Servers;
-        public string Modules, Labels, Rooms; public string[] Habits;
+        public string[] Needles;
+        internal Dictionary<string, object> lists;
+
+        internal string[] List(string key)
+        {
+            List<string> values = new List<string>();
+            if (lists.ContainsKey(key)) foreach (object n in (IEnumerable)lists[key]) values.Add((string)n);
+            return values.ToArray();
+        }
+
+        // Long patterns come in pieces.
+        string Pattern(string key) { return string.Join("|", List(key)); }
+
+        public void GiveTo(Scanner s)
+        {
+            s.ProgramPatterns = List("programs"); s.Domains = List("domains"); s.Folders = List("folders"); s.Names = List("names");
+            s.Commands = List("commands"); s.Content = List("content"); s.DriverNames = List("drivers"); s.CheatIds = List("cheatIds");
+            s.Scripts = List("scripts"); s.Live = List("live"); s.Ours = List("ours"); s.Servers = List("servers"); s.Traits = List("traits");
+            s.Devices = List("devices"); s.Habits = List("habits"); s.Acts = List("acts"); s.JarActs = List("jarActs");
+            s.Modules = Pattern("modules"); s.Rooms = Pattern("rooms"); s.Labels = Pattern("labels");
+        }
     }
+
+    // The server could not be reached, so trying again can help.
+    public class Offline : Exception { public Offline(string message) : base(message) { } }
 
     public static class Api
     {
@@ -76,7 +99,7 @@ namespace BountyLens
                         try { err = json.Deserialize<Dictionary<string, object>>(r.ReadToEnd()); } catch (ArgumentException) { }
                         if (err != null && err.TryGetValue("error", out message)) throw new Exception(Convert.ToString(message));
                     }
-                throw new Exception("Could not reach the " + Config.Community + " server. Check your internet and try again.");
+                throw new Offline("Could not reach the " + Config.Community + " server. Check your internet and try again.");
             }
         }
 
@@ -86,40 +109,23 @@ namespace BountyLens
             body["pin"] = pin;
             Dictionary<string, object> r = Post("/api/scan/claim", body, null);
             Claim c = new Claim();
-            c.Token = (string)r["token"];
-            c.Staff = (string)r["staff"];
-            c.Player = (string)r["player"];
-            List<string> needles = new List<string>();
-            foreach (object n in (IEnumerable)r["needles"]) needles.Add((string)n);
-            c.Needles = needles.ToArray();
-            List<string> programs = new List<string>();
-            foreach (object n in (IEnumerable)r["programs"]) programs.Add((string)n);
-            c.Programs = programs.ToArray();
-            List<string> domains = new List<string>();
-            if (r.ContainsKey("domains")) foreach (object n in (IEnumerable)r["domains"]) domains.Add((string)n);
-            c.Domains = domains.ToArray();
-            c.Folders = Strings(r, "folders");
-            c.Names = Strings(r, "names");
-            c.Commands = Strings(r, "commands");
-            c.Content = Strings(r, "content");
-            c.Drivers = Strings(r, "drivers");
-            c.CheatIds = Strings(r, "cheatIds");
-            c.Scripts = Strings(r, "scripts"); c.Traits = Strings(r, "traits"); c.Devices = Strings(r, "devices"); c.Live = Strings(r, "live"); c.Ours = Strings(r, "ours"); c.Servers = Strings(r, "servers");
-            c.Modules = string.Join("|", Strings(r, "modules")); c.Rooms = string.Join("|", Strings(r, "rooms")); c.Habits = Strings(r, "habits");
-            c.Acts = Strings(r, "acts"); c.JarActs = Strings(r, "jarActs"); c.Labels = string.Join("|", Strings(r, "labels"));
+            c.Token = (string)r["token"]; c.Staff = (string)r["staff"]; c.Player = (string)r["player"];
+            c.lists = r;
+            c.Needles = c.List("needles");
             return c;
         }
 
-        static string[] Strings(Dictionary<string, object> r, string key)
-        {
-            List<string> values = new List<string>();
-            if (r.ContainsKey(key)) foreach (object n in (IEnumerable)r[key]) values.Add((string)n);
-            return values.ToArray();
-        }
-
+        // The server only counts a scan once, so sending it again does no harm.
         public static void Report(Claim claim, Dictionary<string, object> scan)
         {
-            Post("/api/scan/report", scan, claim.Token);
+            for (int left = 2; ; left--)
+                try
+                {
+                    scan["now"] = Scanner.Millis(DateTime.UtcNow); // the server compares this with its own clock, so it has to be the moment of sending
+                    Post("/api/scan/report", scan, claim.Token);
+                    return;
+                }
+                catch (Offline) { if (left == 0) throw; System.Threading.Thread.Sleep(2500); }
         }
     }
 }

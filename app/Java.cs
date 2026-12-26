@@ -28,7 +28,14 @@ namespace BountyLens
         {
             byte[] b;
             if (blocks.TryGetValue(block, out b)) return b;
-            b = new byte[Block];
+            // The oldest block makes room and its memory is used again.
+            if (order.Count >= 1000)
+            {
+                long oldest = order.Dequeue();
+                b = blocks[oldest];
+                blocks.Remove(oldest);
+            }
+            if (b == null) b = new byte[Block]; else Array.Clear(b, 0, Block);
             IntPtr read;
             if (!ReadProcessMemory(h, new IntPtr(block), b, new IntPtr(Block), out read))
             {
@@ -41,7 +48,6 @@ namespace BountyLens
             }
             blocks[block] = b;
             order.Enqueue(block);
-            if (order.Count > 1600) blocks.Remove(order.Dequeue()); // at most about 100 MB
             return b;
         }
 

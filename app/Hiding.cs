@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -248,7 +248,6 @@ namespace BountyLens
             foreach (string path in all)
                 if (!seen.ContainsKey(path) && Path.GetFileName(path).IndexOf("ShareScreen", StringComparison.OrdinalIgnoreCase) < 0) { seen[path] = true; unique.Add(path); }
             Stopwatch clock = Stopwatch.StartNew();
-            int late = 0;
             List<Candidate> odd = new List<Candidate>();
             Parallel.ForEach(unique, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
@@ -275,19 +274,13 @@ namespace BountyLens
             });
             // Newest first, so what came in last is always looked at. One worker at a time takes the next file.
             odd.Sort(delegate(Candidate a, Candidate b) { return b.Time.CompareTo(a.Time); });
-            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(odd, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(Candidate c)
+            Each(odd, 45000, "files with an unusual name", delegate(Candidate c)
             {
-                if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref late); return; }
-                try
-                {
-                    string kind = Kind(c.Path);
-                    if (kind == "") return;
-                    c.Later = c.Size > 15 << 20 || c.Path.StartsWith(profile, StringComparison.OrdinalIgnoreCase) && c.Time < DateTime.UtcNow.AddDays(-30);
-                    if (kind == "program") lock (programs) programs.Add(c); else lock (archives) archives.Add(c);
-                }
-                catch (Exception) { } // in use, or a name Windows will not open
+                string kind = Kind(c.Path);
+                if (kind == "") return;
+                c.Later = c.Size > 15 << 20 || c.Path.StartsWith(profile, StringComparison.OrdinalIgnoreCase) && c.Time < DateTime.UtcNow.AddDays(-30);
+                if (kind == "program") lock (programs) programs.Add(c); else lock (archives) archives.Add(c);
             });
-            if (late > 0) notes.Add(late + " files with an unusual name were not looked at (out of time).");
             zips.AddRange(Newest(archives, 1500, "zip files"));
             return Newest(programs, 3000, "program files");
         }
@@ -300,17 +293,14 @@ namespace BountyLens
             List<object> result = new List<object>();
             if (CheatIds.Length == 0) return result;
             Regex cheat = Names.Length == 0 ? null : CheatNames;
-            Stopwatch clock = Stopwatch.StartNew();
-            int late = 0;
-            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(zips, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
+            Each(zips, 72000, "older zip files", delegate(string path)
             {
-                if (since.ElapsedMilliseconds > 72000) { System.Threading.Interlocked.Increment(ref late); return; }
                 Dictionary<string, bool> hits = new Dictionary<string, bool>();
                 try
                 {
                     using (Zip zip = Zip.Open(path))
                     {
-                        LooseEntries(zip, hits, cheat, 0, clock, path, "");
+                        LooseEntries(zip, hits, cheat, 0, path, "");
                         if (hits.Count == 0 && new FileInfo(path).Length <= 20 << 20 && IsMod(zip, path)) SavedMod(path, "", null, 0, zip); // cheats are small, server programs and installers are not
                     }
                 }
@@ -324,11 +314,10 @@ namespace BountyLens
                     }
             });
             if (innerLate > 0) notes.Add(innerLate + " files packed inside other files were not looked into (out of time).");
-            if (late > 0) notes.Add(late + " older zip files were not looked into (out of time).");
             return result;
         }
 
-        void LooseEntries(Zip zip, Dictionary<string, bool> hits, Regex cheat, int level, Stopwatch clock, string path, string inside)
+        void LooseEntries(Zip zip, Dictionary<string, bool> hits, Regex cheat, int level, string path, string inside)
         {
             List<string> ids = new List<string>();
             Dictionary<string, bool> packages = new Dictionary<string, bool>();
@@ -356,7 +345,7 @@ namespace BountyLens
                         int size = zip.Read(e, ref copy), before = hits.Count;
                         using (Zip nested = new Zip(copy, size))
                         {
-                            LooseEntries(nested, hits, cheat, level + 1, clock, path, inside + " > " + e.Name);
+                            LooseEntries(nested, hits, cheat, level + 1, path, inside + " > " + e.Name);
                             // Parts inside a mod are read with the mod. This is a mod that was put in a zip.
                             if (hits.Count == before && !e.FullName.StartsWith("META-INF/", StringComparison.Ordinal)) SavedMod(path, inside + " > " + e.Name, copy, size, nested);
                         }
@@ -364,13 +353,7 @@ namespace BountyLens
                     catch (InvalidDataException) { }
                     finally { Zip.Return(copy); }
                 }
-                else if ((e.FullName == "fabric.mod.json" || e.FullName == "quilt.mod.json" || e.FullName == "META-INF/mods.toml") && e.Length < 200000)
-                    {
-                        string text = zip.Text(e);
-                        if (Regex.IsMatch(text, "\"meteor\"\\s*:\\s*\\[")) ids.Add("meteor-addon");
-                        Match m = Regex.Match(text, "(?:\"id\"\\s*:\\s*\"|modId\\s*=\\s*\")([A-Za-z0-9_.-]{1,64})\"");
-                        if (m.Success) ids.Add(m.Groups[1].Value.ToLowerInvariant());
-                    }
+                else if (NamesMod(e)) foreach (string id in ModIds(zip.Text(e))) ids.Add(id.ToLowerInvariant());
             }
             foreach (string id in CheatIds)
                 if (ids.Contains(id.ToLowerInvariant()) || packages.ContainsKey(id.ToLowerInvariant())) { hits["id:" + id] = true; return; }

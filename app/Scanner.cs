@@ -144,6 +144,8 @@ namespace BountyLens
             check(2, "vm", "", delegate { return includeSystem ? VirtualMachine() : ""; });
             check(2, "macros", none, delegate { return includeSystem ? Macros() : none; });
             check(2, "evidence", nobody, delegate { return includeSystem ? Evidence() : nobody; });
+            check(3, "described", nobody, delegate { return Described(includeSystem); });
+            check(3, "crashLists", nobody, delegate { return CrashLists(gameDirs, includeSystem); });
             check(1, "setup", nobody, delegate { return Setup(gameDirs); });
             check(3, "helpers", nobody, delegate { return Helpers(includeSystem); });
             check(2, "usbRemoved", 0L, delegate { return includeSystem ? UsbRemoved() : 0L; });

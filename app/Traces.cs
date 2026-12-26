@@ -336,9 +336,9 @@ namespace BountyLens
             List<string> roots = new List<string>();
             foreach (string root in GameRoots(gameDirs))
                 if (!done.ContainsKey(root) && Directory.Exists(root)) { done[root] = true; roots.Add(root); }
-            Parallel.ForEach(roots, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string root)
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(roots, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string root)
             {
-                if (clock.ElapsedMilliseconds > 20000) { notes.Add("Some game folders were not looked into (out of time)."); return; }
+                if (since.ElapsedMilliseconds > 60000) { notes.Add("Some game folders were not looked into (out of time)."); return; }
                 Try("a game folder", delegate
                 {
                     LaunchSettings(root, found);
@@ -370,7 +370,7 @@ namespace BountyLens
                     foreach (string place in new string[] { "resourcepacks", "shaderpacks", "screenshots", "logs", "config", "schematics" })
                         foreach (string file in Walk(Path.Combine(root, place), place == "config" ? 3 : 1, 1500))
                         {
-                            if (clock.ElapsedMilliseconds > 20000) return;
+                            if (since.ElapsedMilliseconds > 60000) return;
                             FileInfo info = new FileInfo(file);
                             string ext = info.Extension.ToLowerInvariant();
                             if (info.Length < 8) continue;

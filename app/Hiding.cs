@@ -22,7 +22,7 @@ namespace BountyLens
     {
         public string[] CheatIds = new string[0]; // mod ids and package names of known cheats; sent by the server for each scan
 
-        static int Threads { get { return Math.Max(1, Math.Min(10, Environment.ProcessorCount / 2)); } }
+        static int Threads { get { return Math.Max(1, Math.Min(10, Environment.ProcessorCount <= 8 ? Environment.ProcessorCount * 3 / 4 : Environment.ProcessorCount / 2)); } }
 
         // Folders where people put files, with how deep to look.
         List<string> Dropped(bool includeSystem)
@@ -191,12 +191,14 @@ namespace BountyLens
 
         sealed class Candidate { public string Path; public DateTime Time; public bool Later; public long Size; }
 
-        // New files and people's own folders come before old temporary and app data ones, small files before huge ones and new files before old ones, so a limit only drops the least likely.
-        static List<string> Newest(List<Candidate> all, int most)
+        // New files and people's own folders come before old temporary and app data ones, small files before huge ones and new files before old ones, so a limit only drops the least likely. In the last group those of this month go first and then the small ones, so many are done before the few that take long.
+        List<string> Newest(List<Candidate> all, int most, string what)
         {
-            all.Sort(delegate(Candidate a, Candidate b) { return a.Later != b.Later ? a.Later.CompareTo(b.Later) : b.Time.CompareTo(a.Time); });
+            DateTime month = DateTime.UtcNow.AddDays(-30);
+            all.Sort(delegate(Candidate a, Candidate b) { return a.Later != b.Later ? a.Later.CompareTo(b.Later) : a.Later && a.Time > month != b.Time > month ? (b.Time > month).CompareTo(a.Time > month) : a.Later ? a.Size.CompareTo(b.Size) : b.Time.CompareTo(a.Time); });
             List<string> paths = new List<string>();
             foreach (Candidate c in all) if (paths.Count < most) paths.Add(c.Path);
+            if (all.Count > most) notes.Add(all.Count - most + " old " + what + " were not looked into (too many).");
             return paths;
         }
 
@@ -273,7 +275,7 @@ namespace BountyLens
             });
             // Newest first, so what came in last is always looked at. One worker at a time takes the next file.
             odd.Sort(delegate(Candidate a, Candidate b) { return b.Time.CompareTo(a.Time); });
-            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(odd, true), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(Candidate c)
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(odd, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(Candidate c)
             {
                 if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref late); return; }
                 try
@@ -286,10 +288,11 @@ namespace BountyLens
                 catch (Exception) { } // in use, or a name Windows will not open
             });
             if (late > 0) notes.Add(late + " files with an unusual name were not looked at (out of time).");
-            zips.AddRange(Newest(archives, 1500));
-            return Newest(programs, 3000);
+            zips.AddRange(Newest(archives, 1500, "zip files"));
+            return Newest(programs, 3000, "program files");
         }
 
+        int innerLate;
         readonly List<object> looseMods = new List<object>();
 
         List<object> Loose(List<string> zips)
@@ -299,9 +302,9 @@ namespace BountyLens
             Regex cheat = Names.Length == 0 ? null : CheatNames;
             Stopwatch clock = Stopwatch.StartNew();
             int late = 0;
-            Parallel.ForEach(zips, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(zips, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref late); return; }
+                if (since.ElapsedMilliseconds > 72000) { System.Threading.Interlocked.Increment(ref late); return; }
                 Dictionary<string, bool> hits = new Dictionary<string, bool>();
                 try
                 {
@@ -320,6 +323,7 @@ namespace BountyLens
                         result.Add(d);
                     }
             });
+            if (innerLate > 0) notes.Add(innerLate + " files packed inside other files were not looked into (out of time).");
             if (late > 0) notes.Add(late + " older zip files were not looked into (out of time).");
             return result;
         }
@@ -343,7 +347,8 @@ namespace BountyLens
                 }
                 bool jar = e.Name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase);
                 if (cheat != null && (jar || Regex.IsMatch(e.Name, "\\.(exe|dll|zip)$", RegexOptions.IgnoreCase)) && !e.FullName.StartsWith("META-INF/", StringComparison.Ordinal) && cheat.IsMatch(e.Name)) hits["file:" + e.Name] = true;
-                else if (jar && level < 2 && e.Length < 12000000 && clock.ElapsedMilliseconds < 41000)
+                else if (jar && level < 2 && e.Length < 12000000 && since.ElapsedMilliseconds > 74000) System.Threading.Interlocked.Increment(ref innerLate);
+                else if (jar && level < 2 && e.Length < 12000000)
                 {
                     byte[] copy = Zip.Borrow((int)e.Length);
                     try

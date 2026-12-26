@@ -171,7 +171,9 @@ namespace BountyLens
                 also("loose", delegate { return Loose(zips); });
                 also("masked", delegate { return Masked(programs); });
                 also("renamed", delegate { return Renamed(programs); });
-                put("inside", Inside(programs));
+                List<object> inside = new List<object>();
+                put("inside", inside); // filled while it runs, so what is found is kept when time runs out
+                Inside(programs, inside);
                 leftovers.InsertRange(0, old.Result);
                 put("leftovers", leftovers);
                 Task.WaitAll(parts.ToArray());
@@ -197,6 +199,7 @@ namespace BountyLens
                     if (!has) result[late.Key] = some != null ? some() : late.Value;
                 }
                 done = new Dictionary<string, object>(result);
+                if (done.ContainsKey("inside")) done["inside"] = CopyOf((List<object>)done["inside"]);
             }
             for (int i = 0; i < 4; i++) if (left[i] > 0) Finished(i);
             if (since.ElapsedMilliseconds > 45000)

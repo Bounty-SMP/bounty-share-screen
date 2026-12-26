@@ -332,14 +332,14 @@ namespace BountyLens
         // ---- what program files are made for ----
 
         // A cheat can be renamed, but it still has to contain what it works with. Only the path and which rule matched are sent.
-        List<object> Inside(List<string> programs)
+        void Inside(List<string> programs, List<object> result)
         {
-            List<object> result = new List<object>();
-            if (Content.Length == 0) return result;
+            if (Content.Length == 0) return;
             Stopwatch clock = Stopwatch.StartNew();
-            Parallel.ForEach(programs, new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
+            // One worker at a time takes the next file, so a limit only leaves out the end of the list.
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(programs, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads }, delegate(string path)
             {
-                if (clock.ElapsedMilliseconds > 40000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
+                if (since.ElapsedMilliseconds > 68000) { System.Threading.Interlocked.Increment(ref notLooked); return; }
                 try
                 {
                     string rule = path.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ? AgentJar(path) : Look(path);
@@ -354,7 +354,6 @@ namespace BountyLens
                 }
                 catch (Exception) { } // in use, or not a real program
             });
-            return result;
         }
 
         public string[] Ours = new string[0]; // fingerprints of every version of this app, which looks into the game too
